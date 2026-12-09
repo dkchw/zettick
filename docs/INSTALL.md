@@ -36,20 +36,13 @@ For either Home Manager setup below, create `home/zettick.nix` in your configura
 
 ```nix
 {
-  programs.zettick = {
-    enable = true;
-    autostart = true;
-    settings = {
-      general.startupAction = "tray";
-      tray.enabled = true;
-      appearance.wrapText = true;
-      appearance.wrapCompanion = true;
-    };
-  };
+  programs.zettick.enable = true;
 }
 ```
 
-Only `enable = true;` is required. Set `autostart = false;` to launch manually. With autostart enabled, `startupAction = "show";` opens the window at login, and `"restore"` follows its saved visibility. The module declares the allowed values and defaults for storage, fonts, wrapping, window size and tray behavior. [Module options](../nix/home-manager.nix)
+After you switch to that Home Manager generation, search for **Zettick** in the KDE Application Launcher or open **Utilities → Zettick**. Home Manager installs the package’s desktop entry and icon through your profile, just as it does for other desktop applications.
+
+**Login startup is optional.** Set `programs.zettick.autostart = true;` if you also want Zettick to start at sign-in. It starts in the tray by default. Set `programs.zettick.settings.general.startupAction = "show";` to open the window at login, or use `"restore"` to follow its saved visibility. [Module options](../nix/home-manager.nix)
 
 ## 3A. Home Manager inside NixOS
 

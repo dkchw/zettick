@@ -2,6 +2,10 @@
 
 The checkout initially contained the revised contract as ZETTICK-REDESIGN-SPEC.md. It was copied verbatim to [REDESIGN.md](REDESIGN.md), the requested canonical path. The [0.1 handoff](../ZETTICK-DESIGN.md) is historical. The original [Guide.md](../Guide.md) retains the broader product scope.
 
+## Home Manager application launcher
+
+A disposable Home Manager profile built with only `programs.zettick.enable = true;` contained the packaged desktop entry, executable and hicolor icon. The entry passed `desktop-file-validate`. With that profile on the XDG search path, KDE Frameworks 6 listed exactly one visible **Applications → Utilities → Zettick** entry using Plasma’s application-menu definition. Its command and icon both resolved through the profile. The check used a private menu cache and D-Bus session. It did not activate a user generation.
+
 ## Multiple selections and bookmark levels
 
 The C++ PDF suite reported **16 passed, 0 failed**, including setup and cleanup. It reopened the exported PDFs and compared their physical page identifiers with the preview. The three-level fixture includes an unlinked chapter heading, differently nested branches, and two same-page bookmarks whose titles sanitize to the same filename. All selected files survived, including overlapping parent and child ranges. Empty and invalid selections produced no files. [Three-level test PDF](../tests/fixtures/chapters.pdf)
