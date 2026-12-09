@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+program="$project_dir/result/bin/zettick"
+if [ ! -x "$program" ]; then
+    echo "Build Zettick with Nix first. See SAMPLE.md." >&2
+    exit 1
+fi
+
+umask 077
+
+# Keep writes local while allowing KDE to discover the active desktop theme.
+desktop_config=${XDG_CONFIG_HOME:-"$HOME/.config"}
+if [ ! -r "$desktop_config/kdeglobals" ] && [ -n "${DISTROBOX_HOST_HOME:-}" ] && [ -r "$DISTROBOX_HOST_HOME/.config/kdeglobals" ]; then
+    desktop_config="$DISTROBOX_HOST_HOME/.config"
+fi
+# Resolve the desktop before switching to the checkout's isolated XDG profile.
+desktop_home=${DISTROBOX_HOST_HOME:-$HOME}
+desktop_dirs_config=${XDG_CONFIG_HOME:-"$HOME/.config"}
+if [ "$desktop_home" != "$HOME" ]; then
+    desktop_dirs_config="$desktop_home/.config"
+fi
+ZETTICK_EXPORT_DESKTOP="$desktop_home/Desktop"
+if command -v xdg-user-dir >/dev/null 2>&1; then
+    configured_desktop=$(env HOME="$desktop_home" XDG_CONFIG_HOME="$desktop_dirs_config" xdg-user-dir DESKTOP) || configured_desktop=
+    case "$configured_desktop" in
+        /*) ZETTICK_EXPORT_DESKTOP=$configured_desktop ;;
+    esac
+fi
+export ZETTICK_EXPORT_DESKTOP
+export XDG_CONFIG_DIRS="$desktop_config:${XDG_CONFIG_DIRS:-/etc/xdg}"
+# Let Plasma open the host's native chooser when running in Distrobox.
+if [ -n "${DISTROBOX_HOST_HOME:-}" ] && [ -z "${PLASMA_INTEGRATION_USE_PORTAL+x}" ]; then
+    export PLASMA_INTEGRATION_USE_PORTAL=1
+fi
+export ZETTICK_LOCAL_PROFILE=1
+export XDG_DATA_HOME="$project_dir/.local/data"
+export XDG_CONFIG_HOME="$project_dir/.local/config"
+export XDG_STATE_HOME="$project_dir/.local/state"
+export XDG_CACHE_HOME="$project_dir/.local/cache"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+
+exec "$program" "$@"

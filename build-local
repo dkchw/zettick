@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+cd "$project_dir"
+
+# Stage only build inputs so even untracked sources work and private notes
+# never enter the flake source snapshot.
+staging_dir=$(mktemp -d)
+trap 'rm -rf -- "$staging_dir"' EXIT
+cp -R flake.nix flake.lock CMakeLists.txt nix src qml data tests "$staging_dir/"
+
+nix build --no-update-lock-file --out-link "$project_dir/result" "path:$staging_dir" "$@"

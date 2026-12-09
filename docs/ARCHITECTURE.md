@@ -1,0 +1,12 @@
+# Architecture
+
+[REDESIGN.md](REDESIGN.md) defines the 0.2 product contract. The existing two Markdown files remain the library format during the redesign.
+
+- **Presentation** lives in `NoteWindow.qml`, `NoteToolbar.qml`, `MarkdownPreview.qml`, `MarkdownSourceEditor.qml`, `NoteStatusBar.qml`, `ConflictBanner.qml`, and `SettingsDialog.qml`. Read and Edit share the same canonical note. Split reuses those same panes and the companion is an independent editor and document.
+- **Documents** are `Note` objects backed by UTF-8 source bytes. `MarkdownDocument` uses cmark-gfm to map task markers back to source. The preview adapter replaces each mapped Qt list marker with one focusable Qt Quick checkbox and removes the temporary zero-width anchor from selectable text. It preserves ordinary bullets, numbering, and nested indentation. The checkbox uses the desktop palette and theme checkmark. A render-specific action token rejects stale actions.
+- **Recovery** uses atomic replacement and a per-library directory derived from the canonical library path. Each document’s JSON draft contains its path, revision, baseline digest and presence, and source bytes. The application preserves unassigned legacy drafts for manual recovery. Disk preflight checks cannot make an external editor’s check/commit race atomic.
+- **Desktop lifecycle** separates D-Bus command forwarding, KDE tray registration, and window lifecycle into `InstanceController`, `TrayController`, and `ApplicationLifecycle`. The library lock is separate from session/profile ownership.
+- **Settings** are read from KConfig. Home Manager can own that file and the single XDG Autostart desktop entry. Window dimensions, split ratios, mode and visibility use writable per-library session state. The installed application and the isolated launcher use KDE’s Qt integration. The launcher includes the desktop configuration in the read-only XDG search path and opens Zettick’s own configuration by absolute profile path. Settings opens in a transient native window so the form remains usable beside a 240×180 note.
+- **Windowing** uses regular Wayland toplevels, native decorations, compositor activation requests, and KWin’s Keep Above menu or rule. The client does not claim a pin state or persist absolute position.
+
+Parsing and recovery writes still run on the GUI thread. Worker parsing, revision-based coalescing and read/write scheduling should be guided by measured latency. See the verification report for current evidence and remaining gaps.

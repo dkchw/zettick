@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.zettick.Zettick</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Zettick</name>
+  <summary>Markdown sticky notes for KDE Plasma</summary>
+  <description>
+    <p>Read and edit local Markdown checklists in a compact note window. Tick tasks in the preview and keep companion notes in a separate Markdown document.</p>
+  </description>
+  <launchable type="desktop-id">org.zettick.Zettick.desktop</launchable>
+  <provides><binary>zettick</binary></provides>
+</component>

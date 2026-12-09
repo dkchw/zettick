@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Zettick
+Comment=Markdown sticky note
+Exec=zettick
+Icon=org.zettick.Zettick
+Terminal=false
+Categories=Qt;KDE;Utility;TextEditor;

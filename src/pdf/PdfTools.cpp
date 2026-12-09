@@ -1,0 +1,368 @@
+#include "PdfTools.h"
+
+#include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QtConcurrent/QtConcurrentRun>
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+#include <map>
+#include <set>
+
+struct PdfBookmark {
+    QString title;
+    int page;
+    int depth;
+    int sectionPage;
+};
+
+struct PdfSource {
+    QTemporaryDir snapshot;
+    QString name;
+    int pages = 0;
+    QList<PdfBookmark> bookmarks;
+    QStringList levelExamples;
+    QString path() const { return snapshot.filePath("source.pdf"); }
+};
+
+namespace {
+struct Range {
+    QString title;
+    int first;
+    int last;
+};
+
+struct Plan {
+    QList<Range> ranges;
+    QString error;
+};
+
+struct LoadResult {
+    std::shared_ptr<PdfSource> source;
+    QString message;
+};
+
+QString qpdf(const QStringList &arguments, QByteArray *output = nullptr)
+{
+    QProcess process;
+    // Keep the executable path in UTF-8 so Nix records it in the runtime closure.
+    process.start(QString::fromUtf8(ZETTICK_QPDF), arguments);
+    if (!process.waitForStarted() || !process.waitForFinished(-1))
+        return PdfTools::tr("Could not run qpdf: %1").arg(process.errorString());
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        const auto error = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
+        return error.isEmpty() ? PdfTools::tr("qpdf could not process this PDF.") : error.left(1000);
+    }
+    if (output)
+        *output = process.readAllStandardOutput();
+    return {};
+}
+
+int readBookmarks(const QJsonArray &items, int depth, PdfSource &source)
+{
+    int firstPage = 0;
+    for (const auto &value : items) {
+        const auto item = value.toObject();
+        auto title = item.value("title").toString().simplified();
+        const int page = item.value("destpageposfrom1").toInt();
+        const int localPage = page > 0 && page <= source.pages ? page : 0;
+        const auto index = source.bookmarks.size();
+        source.bookmarks.append({title.isEmpty() ? PdfTools::tr("Untitled bookmark") : title,
+                                 localPage, depth, localPage});
+        const int childPage = readBookmarks(item.value("kids").toArray(), depth + 1, source);
+        // Some PDFs use a destination-less bookmark as the heading for a chapter.
+        const int sectionPage = localPage ? localPage : childPage;
+        source.bookmarks[index].sectionPage = sectionPage;
+        if (sectionPage && (!firstPage || sectionPage < firstPage))
+            firstPage = sectionPage;
+    }
+    return firstPage;
+}
+
+LoadResult loadPdf(const QString &path)
+{
+    auto source = std::make_shared<PdfSource>();
+    const QFileInfo file(path);
+    if (!file.isFile() || !source->snapshot.isValid() || !QFile::copy(path, source->path()))
+        return {{}, PdfTools::tr("Could not read the PDF into a private temporary file.")};
+    source->name = file.fileName();
+    QByteArray output;
+    auto error = qpdf({"--show-npages", source->path()}, &output);
+    if (!error.isEmpty())
+        return {{}, error};
+    source->pages = output.trimmed().toInt();
+    if (source->pages < 1)
+        return {{}, PdfTools::tr("This PDF contains no pages.")};
+    error = qpdf({"--json", "--json-key=outlines", source->path()}, &output);
+    if (!error.isEmpty())
+        return {{}, error};
+    const auto outlines = QJsonDocument::fromJson(output).object().value("outlines");
+    if (!outlines.isArray())
+        return {{}, PdfTools::tr("Could not read the bookmark tree.")};
+    readBookmarks(outlines.toArray(), 0, *source);
+    for (const auto &mark : source->bookmarks) {
+        if (mark.sectionPage && mark.depth == source->levelExamples.size())
+            source->levelExamples.append(mark.title);
+    }
+    return {source, {}};
+}
+
+Plan makePlan(const PdfSource &source, int boundary, const QString &cuts, bool individual, int maxLevel)
+{
+    std::map<int, QString> starts;
+    if (boundary == PdfTools::Bookmark) {
+        if (!individual && (maxLevel < 0 || maxLevel > source.levelExamples.size()))
+            return {{}, PdfTools::tr("Choose a bookmark level from this PDF.")};
+        const bool limitDepth = !individual && maxLevel > 0 && maxLevel < source.levelExamples.size();
+        for (const auto &mark : source.bookmarks) {
+            if (limitDepth && mark.depth >= maxLevel)
+                continue;
+            const int page = (individual || limitDepth) ? mark.sectionPage : mark.page;
+            if (page)
+                starts.try_emplace(page, mark.title);
+        }
+        if (starts.empty())
+            return {{}, PdfTools::tr("This PDF has no bookmarks pointing to local pages. Choose a manual cut.")};
+        const bool frontMatter = starts.begin()->first > 1;
+        if (frontMatter)
+            starts.emplace(1, PdfTools::tr("Front matter"));
+        if (individual) {
+            // A parent section includes its descendants up to the next peer or ancestor.
+            Plan result;
+            if (frontMatter)
+                result.ranges.append({starts.begin()->second, 1, std::next(starts.begin())->first - 1});
+            std::map<int, QList<int>> byDepth;
+            for (const auto &mark : source.bookmarks) {
+                if (!mark.sectionPage)
+                    continue;
+                byDepth[mark.depth].append(result.ranges.size());
+                result.ranges.append({QString(mark.depth * 2, ' ') + mark.title, mark.sectionPage, source.pages});
+            }
+            std::set<int> boundaries;
+            for (const auto &[depth, indexes] : byDepth) {
+                for (const int index : indexes)
+                    boundaries.insert(result.ranges[index].first);
+                for (const int index : indexes) {
+                    const auto next = boundaries.upper_bound(result.ranges[index].first);
+                    if (next != boundaries.end())
+                        result.ranges[index].last = *next - 1;
+                }
+            }
+            return result;
+        }
+    } else if (boundary == PdfTools::LastPage || boundary == PdfTools::FirstPage) {
+        const int minimum = boundary == PdfTools::LastPage ? 1 : 2;
+        const int maximum = boundary == PdfTools::LastPage ? source.pages - 1 : source.pages;
+        if (minimum > maximum)
+            return {{}, PdfTools::tr("A manual cut requires at least two pages.")};
+        starts.emplace(1, QString());
+        for (const auto &token : cuts.split(',')) {
+            bool ok;
+            const int page = token.trimmed().toInt(&ok);
+            if (!ok || page < minimum || page > maximum)
+                return {{}, PdfTools::tr("Enter cut pages from %1 to %2, separated by commas.").arg(minimum).arg(maximum)};
+            starts.emplace(boundary == PdfTools::LastPage ? page + 1 : page, QString());
+        }
+    } else {
+        return {{}, PdfTools::tr("Choose a cut method.")};
+    }
+    Plan result;
+    for (auto it = starts.begin(); it != starts.end(); ++it) {
+        const auto next = std::next(it);
+        const int last = next == starts.end() ? source.pages : next->first - 1;
+        const auto title = it->second.isEmpty() ? PdfTools::tr("Part %1").arg(result.ranges.size() + 1) : it->second;
+        result.ranges.append({title, it->first, last});
+    }
+    return result;
+}
+
+QString filenamePart(QString text)
+{
+    static const QRegularExpression unsafe(QStringLiteral("[^\\p{L}\\p{N} _-]+"));
+    text = text.simplified().replace(unsafe, "-").left(80);
+    // Leave room for the range and collision suffix under Linux NAME_MAX.
+    while (text.toUtf8().size() > 80)
+        text.chop(1);
+    return text.isEmpty() ? QStringLiteral("PDF") : text;
+}
+
+QString exportRanges(const PdfSource &source, const QString &folder, const QList<Range> &ranges, bool singleFile)
+{
+    if (!QDir().mkpath(folder))
+        return PdfTools::tr("Could not create the output folder.");
+    QTemporaryDir staging(QDir(folder).filePath(".zettick-XXXXXX"));
+    if (!staging.isValid())
+        return PdfTools::tr("Could not create temporary files in the output folder.");
+    const auto stem = filenamePart(QFileInfo(source.name).completeBaseName());
+    QString file;
+    for (const auto &range : ranges) {
+        const auto baseName = QString("%1_%2-%3_%4").arg(stem).arg(range.first, 4, 10, QChar('0'))
+            .arg(range.last, 4, 10, QChar('0')).arg(filenamePart(range.title));
+        file = baseName + ".pdf";
+        for (int i = 2; QFileInfo::exists(staging.filePath(file)); ++i)
+            file = QString("%1 (%2).pdf").arg(baseName).arg(i);
+        const auto error = qpdf({"--empty", "--pages", source.path(),
+            QString("%1-%2").arg(range.first).arg(range.last), "--", staging.filePath(file)});
+        if (!error.isEmpty())
+            return PdfTools::tr("Export failed. %1").arg(error);
+    }
+    const auto base = singleFile ? QFileInfo(file).completeBaseName() : stem + "-sections";
+    const auto from = QFile::encodeName(singleFile ? staging.filePath(file) : staging.path());
+    for (int i = 1; ; ++i) {
+        const QString suffix = i == 1 ? QString() : QString(" (%1)").arg(i);
+        const auto destination = QDir(folder).filePath(base + suffix + (singleFile ? ".pdf" : ""));
+        if (::renameat2(AT_FDCWD, from.constData(), AT_FDCWD, QFile::encodeName(destination).constData(), RENAME_NOREPLACE) == 0) {
+            if (!singleFile)
+                staging.setAutoRemove(false);
+            return PdfTools::tr("Saved to %1").arg(destination);
+        }
+        if (errno != EEXIST)
+            return PdfTools::tr("Could not publish the exported PDF files in %1.").arg(folder);
+    }
+}
+}
+
+QString PdfTools::fileName() const { return m_source ? m_source->name : QString(); }
+int PdfTools::pages() const { return m_source ? m_source->pages : 0; }
+QStringList PdfTools::bookmarkLevels() const
+{
+    QStringList choices{tr("All levels")};
+    if (m_source) {
+        // The deepest level already has the same cuts as “All levels”.
+        for (int i = 0; i + 1 < m_source->levelExamples.size(); ++i)
+            choices.append(tr("Through level %1 · %2").arg(i + 1).arg(m_source->levelExamples[i]));
+    }
+    return choices;
+}
+
+QUrl PdfTools::desktop() const
+{
+    const auto desktop = qEnvironmentVariable("ZETTICK_EXPORT_DESKTOP");
+    if (qEnvironmentVariableIsSet("ZETTICK_LOCAL_PROFILE") && QDir::isAbsolutePath(desktop))
+        return QUrl::fromLocalFile(desktop);
+    return QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
+}
+
+void PdfTools::load(const QUrl &file)
+{
+    if (m_busy)
+        return;
+    if (!file.isLocalFile() || !file.host().isEmpty() || !QFileInfo(file.toLocalFile()).isFile()) {
+        m_source.reset();
+        m_message = tr("Choose a local PDF file.");
+        emit changed();
+        emit loaded();
+        return;
+    }
+    m_busy = true;
+    m_message = tr("Reading PDF…");
+    emit changed();
+    auto *watcher = new QFutureWatcher<LoadResult>(this);
+    connect(watcher, &QFutureWatcher<LoadResult>::finished, this, [this, watcher] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        m_source = result.source;
+        m_busy = false;
+        m_message = result.message;
+        emit changed();
+        emit loaded();
+    });
+    watcher->setFuture(QtConcurrent::run(loadPdf, file.toLocalFile()));
+}
+
+QString PdfTools::markdown(bool pageNumbers) const
+{
+    QStringList lines;
+    if (m_source) {
+        static const QRegularExpression numberedList(QStringLiteral(R"(^[0-9]{1,9}\.(?:\s|$))"));
+        for (const auto &mark : m_source->bookmarks) {
+            QString title;
+            const auto orderedPrefix = numberedList.match(mark.title);
+            const int listDot = orderedPrefix.hasMatch() ? mark.title.indexOf('.') : -1;
+            for (qsizetype i = 0; i < mark.title.size(); ++i) {
+                const auto ch = mark.title.at(i);
+                if (QStringView(u"\\`*_{}[]()<>#!|~&").contains(ch) || i == listDot
+                    || (i == 0 && (ch == '-' || ch == '+')))
+                    title += QLatin1Char('\\');
+                title += ch;
+            }
+            auto line = QString(mark.depth * 4, ' ') + "- " + title;
+            if (pageNumbers && mark.page)
+                line += tr(" (p. %1)").arg(mark.page);
+            lines.append(line);
+        }
+    }
+    return lines.join('\n');
+}
+
+void PdfTools::copyOutline(bool pageNumbers) const
+{
+    const auto text = markdown(pageNumbers);
+    if (!text.isEmpty())
+        QGuiApplication::clipboard()->setText(text);
+}
+
+QVariantMap PdfTools::plan(int boundary, const QString &cuts, bool individual, int maxLevel) const
+{
+    QVariantList rows;
+    Plan plan;
+    if (m_source)
+        plan = makePlan(*m_source, boundary, cuts, individual, maxLevel);
+    for (const auto &range : plan.ranges) {
+        rows.append(QVariantMap{{"title", range.title}, {"first", range.first}, {"last", range.last},
+            {"label", tr("%1  ·  %2–%3").arg(range.title, QString::number(range.first), QString::number(range.last))}});
+    }
+    return {{"ranges", rows}, {"error", plan.error}};
+}
+
+void PdfTools::exportPdf(const QUrl &folder, int boundary, const QString &cuts, bool individual, const QList<int> &selection, int maxLevel)
+{
+    if (m_busy || !m_source)
+        return;
+    const auto plan = makePlan(*m_source, boundary, cuts, individual, maxLevel);
+    if (!folder.isLocalFile() || !folder.host().isEmpty() || !QDir::isAbsolutePath(folder.toLocalFile())
+        || !plan.error.isEmpty()) {
+        m_message = plan.error.isEmpty() ? tr("Choose a local output folder.") : plan.error;
+        emit changed();
+        return;
+    }
+    QList<Range> ranges;
+    if (individual) {
+        const std::set<int> indexes(selection.begin(), selection.end());
+        if (indexes.empty() || *indexes.begin() < 0 || *indexes.rbegin() >= plan.ranges.size()) {
+            m_message = tr("Select one or more sections from the current preview.");
+            emit changed();
+            return;
+        }
+        for (int index : indexes)
+            ranges.append(plan.ranges[index]);
+    } else {
+        ranges = plan.ranges;
+    }
+    const bool singleFile = individual && ranges.size() == 1;
+    m_busy = true;
+    m_message = tr("Exporting PDF…");
+    emit changed();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
+        m_message = watcher->result();
+        watcher->deleteLater();
+        m_busy = false;
+        emit changed();
+    });
+    watcher->setFuture(QtConcurrent::run([source = m_source, path = folder.toLocalFile(),
+        ranges = std::move(ranges), singleFile] {
+        return exportRanges(*source, path, ranges, singleFile);
+    }));
+}
