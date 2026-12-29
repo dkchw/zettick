@@ -6,25 +6,24 @@ import org.kde.kirigami as Kirigami
 Controls.ToolBar {
     id: bar
     required property int mode
-    required property bool hasCompanion
-    required property bool companionVisible
     required property bool canCopy
     required property bool hasSelection
     required property bool hasUnfinished
     signal selectMode(int mode)
-    signal toggleCompanion()
+    signal openHistory()
     property bool hasPdfTools: false
     signal openPdfTools()
+    signal openAbout()
     signal openSettings()
     signal copySource()
     signal copySelection()
     signal copyUnfinished()
-    readonly property var modes: [qsTr("Read"), qsTr("Edit"), qsTr("Split")]
+    readonly property var modes: [qsTr("Auto"), qsTr("Read"), qsTr("Edit")]
     FontMetrics { id: metrics; font: bar.font }
     readonly property real minimumTabWidth: Math.ceil(Math.max(...modes.map(label => metrics.advanceWidth(label))))
         + 2 * Kirigami.Units.largeSpacing
     readonly property bool wide: availableWidth >= 3 * minimumTabWidth + settingsButton.implicitWidth
-        + companionButton.implicitWidth + overflowButton.implicitWidth + copyButton.implicitWidth
+        + historyButton.implicitWidth + overflowButton.implicitWidth + copyButton.implicitWidth
         + 2 * Kirigami.Units.smallSpacing
     readonly property real modeHeight: Math.max(Kirigami.Units.gridUnit * 2,
         Math.min(availableWidth * 0.10, Kirigami.Units.gridUnit * 2.5))
@@ -53,14 +52,11 @@ Controls.ToolBar {
             onClicked: bar.openSettings()
         }
         Command {
-            id: companionButton
-            objectName: "companionButton"
-            icon.name: "note-symbolic"
-            text: qsTr("Companion note")
-            enabled: bar.hasCompanion
-            checkable: true
-            checked: bar.companionVisible
-            onClicked: bar.toggleCompanion()
+            id: historyButton
+            objectName: "historyButton"
+            icon.name: "document-open-recent"
+            text: qsTr("Note history")
+            onClicked: bar.openHistory()
         }
         Item { visible: !bar.wide; Layout.fillWidth: true }
         Controls.TabBar {
@@ -127,6 +123,7 @@ Controls.ToolBar {
                 objectName: "overflowMenu"
                 y: parent.height
                 Controls.MenuItem { objectName: "pdfToolsAction"; text: qsTr("PDF tools…"); enabled: bar.hasPdfTools; onTriggered: bar.openPdfTools() }
+                Controls.MenuItem { objectName: "aboutAction"; text: qsTr("About Zettick…"); onTriggered: bar.openAbout() }
             }
         }
         Command {

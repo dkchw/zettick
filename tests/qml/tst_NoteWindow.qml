@@ -8,27 +8,50 @@ TestCase {
 
     QtObject {
         id: mock
+        property string fileName: "note.md"
         property string source: "# Notes"
         property string preview: "<h1>Notes</h1>"
+        property var blocks: [{start: 0, end: 7, html: "<h1>Notes</h1>", raw: "# Notes", rendered: true}]
+        property var history: []
         property string status: ""
         property int completed: 0
         property int total: 0
         property bool conflict: false
         property bool dirty: false
+        property bool readOnly: false
         signal changed()
+        signal reloaded()
         function edit(value) { source = value; changed() }
+        function replaceRange(s, e, t) { source = t; changed(); return {ok: true, start: 0, end: t.length} }
+        function appendBlock(t) { source = t; changed(); return {ok: true, start: 0, end: t.length} }
         function flush() { return true }
+        function saveSnapshot() { return true }
+        function historyContent() { return "" }
+        function restoreSnapshot() { return false }
     }
 
     QtObject {
         id: extra
+        property string fileName: "additional.md"
         property string source: "Supplementary notes"
+        property string preview: "<p>Supplementary notes</p>"
+        property var blocks: [{start: 0, end: 19, html: "<p>Supplementary notes</p>", raw: "Supplementary notes", rendered: true}]
+        property var history: []
         property string status: ""
+        property int completed: 0
+        property int total: 0
         property bool conflict: false
         property bool dirty: false
+        property bool readOnly: false
         signal changed()
+        signal reloaded()
         function edit(value) { source = value; changed() }
+        function replaceRange(s, e, t) { source = t; changed(); return {ok: true, start: 0, end: t.length} }
+        function appendBlock(t) { source = t; changed(); return {ok: true, start: 0, end: t.length} }
         function flush() { return true }
+        function saveSnapshot() { return true }
+        function historyContent() { return "" }
+        function restoreSnapshot() { return false }
     }
 
     QtObject {
@@ -50,18 +73,22 @@ TestCase {
     }
 
     NoteWindow { id: window; note: mock; additional: extra; settings: appearance }
+    Component { id: realStackWindow; NoteWindow { note: fixture; additional: fixtureAdditional; settings: appearance } }
 
     function cleanup() {
         findChild(window, "preferences").close()
+        findChild(window, "historyDialog").close()
+        findChild(window, "aboutDialog").close()
+        window.activeNote = mock
         window.height = 600
         window.mode = 0
-        window.companionVisible = false
     }
 
     function test_writeFromEmptyNote() {
         const original = mock.source
         try {
             mock.edit("")
+            window.mode = 1
             window.requestActivate()
             tryCompare(window, "active", true)
             const prompt = findChild(window, "emptyNotePrompt")
@@ -70,7 +97,7 @@ TestCase {
             verify(button)
             waitForRendering(button)
             mouseClick(button)
-            tryCompare(window, "mode", 1)
+            tryCompare(window, "mode", 2)
             const editor = findChild(window, "markdownEditor")
             tryCompare(editor, "activeFocus", true)
             verify(nativeEvidence.pressSpace(editor))
@@ -82,39 +109,28 @@ TestCase {
 
     function test_modes() {
         const modes = findChild(window, "noteModes")
+        const live = findChild(window, "livePane")
         const editor = findChild(window, "markdownEditor")
         const preview = findChild(window, "markdownPreview")
-        verify(preview.visible)
+        compare(window.mode, 0)
+        verify(live.visible)
+        verify(!preview.visible)
         verify(!editor.visible)
         window.width = 900
         tryCompare(modes, "visible", true)
         waitForRendering(modes)
         mouseClick(modes.itemAt(1))
         tryCompare(window, "mode", 1)
-        verify(editor.visible)
-        verify(!preview.visible)
+        verify(preview.visible)
+        verify(!editor.visible)
         mouseClick(modes.itemAt(2))
         tryCompare(window, "mode", 2)
         verify(editor.visible)
-        verify(preview.visible)
-        const additionalEditor = findChild(window, "additionalEditor")
-        verify(!additionalEditor.visible)
-        const companionButton = findChild(window, "companionButton")
-        mouseClick(companionButton)
-        tryCompare(additionalEditor, "visible", true)
-        compare(companionButton.checked, true)
-        compare(window.mode, 2)
-        compare(additionalEditor.text, "Supplementary notes")
-        additionalEditor.text = "Edited separately"
-        compare(extra.source, "Edited separately")
-        compare(mock.source, "# Notes")
-        mouseClick(companionButton)
-        tryCompare(additionalEditor, "visible", false)
-        compare(companionButton.checked, false)
+        verify(!preview.visible)
 
-        window.mode = 0
+        window.mode = 1
         mouseDoubleClickSequence(preview)
-        compare(window.mode, 0)
+        compare(window.mode, 1)
         verify(!editor.visible)
     }
 
@@ -133,8 +149,11 @@ TestCase {
         button.click()
         tryCompare(menu, "opened", true)
         compare(menu.count, 3)
-        mouseClick(menu.itemAt(1))
-        tryCompare(window, "mode", 1)
+        compare(menu.itemAt(0).text, qsTr("Auto"))
+        compare(menu.itemAt(1).text, qsTr("Read"))
+        compare(menu.itemAt(2).text, qsTr("Edit"))
+        mouseClick(menu.itemAt(2))
+        tryCompare(window, "mode", 2)
         window.openSettings()
         const prefs = findChild(window, "preferences")
         tryCompare(prefs, "visible", true)
@@ -147,7 +166,7 @@ TestCase {
 
     function test_toolbarSizing() {
         const tabs = findChild(window, "noteModes")
-        const companion = findChild(window, "companionButton")
+        const historyBtn = findChild(window, "historyButton")
         let previousWidth = 0
         for (const width of [360, 600, 900]) {
             window.width = width
@@ -159,19 +178,22 @@ TestCase {
                 fuzzyCompare(tabs.itemAt(i).width, first.width, 1)
             verify(first.width >= 52)
             verify(first.height >= 32)
-            verify(companion.visible && companion.enabled)
+            verify(historyBtn.visible && historyBtn.enabled)
             previousWidth = first.width
         }
         window.width = 240
         tryCompare(tabs, "visible", false)
-        waitForRendering(companion)
-        mouseClick(companion)
-        tryCompare(window, "companionVisible", true)
-        compare(window.mode, 0)
+        verify(historyBtn.visible && historyBtn.enabled)
+        waitForRendering(historyBtn)
+        mouseClick(historyBtn)
+        const historyDialog = findChild(window, "historyDialog")
+        tryCompare(historyDialog, "visible", true)
+        historyDialog.close()
     }
 
     function test_settings() {
         window.width = 360
+        window.mode = 1
         findChild(window, "markdownPreview").deselect()
         const gear = findChild(window, "settingsButton")
         mouseClick(gear)
@@ -183,8 +205,96 @@ TestCase {
         dialog.close()
     }
 
+    function test_aboutDialogFromMinimumSize() {
+        window.width = 240
+        window.height = 180
+        window.requestActivate()
+        tryCompare(window, "active", true)
+        const button = findChild(window, "overflowButton")
+        tryVerify(() => window.contentItem.width === 240 && button.width > 0)
+        waitForRendering(button)
+        mouseClick(button)
+        const menu = findChild(button, "overflowMenu")
+        tryCompare(menu, "opened", true)
+        const aboutAction = findChild(window, "aboutAction")
+        tryCompare(aboutAction, "visible", true)
+        mouseClick(aboutAction)
+        const about = findChild(window, "aboutDialog")
+        tryCompare(about, "visible", true)
+        tryVerify(() => about.height >= 200, 2000, "About dialog needs an independent readable height")
+        compare(about.transientParent, window)
+        const version = findChild(about, "aboutVersion")
+        verify(Qt.application.version.length > 0)
+        compare(version.text, qsTr("Version %1").arg(Qt.application.version))
+        about.close()
+    }
+
+    function test_liveEditorAndHistory() {
+        fixture.edit("# First\n\nSecond paragraph")
+        verify(fixture.flush())
+        fixtureAdditional.edit("Separate companion text")
+        verify(fixtureAdditional.flush())
+
+        const realWindow = createTemporaryObject(realStackWindow, null)
+        realWindow.requestActivate()
+        tryCompare(realWindow, "active", true)
+        const live = findChild(realWindow, "livePane")
+        tryCompare(live, "visible", true)
+        tryCompare(live, "blockCount", 2)
+
+        // Click first block to edit inline and commit with Escape.
+        const firstBlock = findChild(live, "liveBlock0")
+        verify(firstBlock)
+        waitForRendering(firstBlock)
+        mouseClick(firstBlock)
+        tryCompare(live, "activeIndex", 0)
+        let activeEditor = null
+        tryVerify(() => { activeEditor = findChild(live, "liveActiveEditor"); return activeEditor !== null })
+        tryCompare(activeEditor, "activeFocus", true)
+        activeEditor.text = "# Edited"
+        verify(fixture.source.startsWith("# Edited\n"))
+        live.deactivateBlock()
+        tryCompare(live, "activeIndex", -1)
+        verify(fixture.flush())
+
+        // Save snapshot, modify, preview, and restore from HistoryDialog.
+        const historyBtn = findChild(realWindow, "historyButton")
+        mouseClick(historyBtn)
+        const history = findChild(realWindow, "historyDialog")
+        tryCompare(history, "visible", true)
+        tryCompare(history, "active", true)
+        const previousTop = fixture.history.length ? fixture.history[0].id : ""
+        const saveBtn = findChild(history, "saveSnapshotButton")
+        waitForRendering(saveBtn)
+        mouseClick(saveBtn)
+        tryVerify(() => fixture.history.length >= 1 && fixture.history[0].id !== previousTop)
+        const savedId = fixture.history[0].id
+        tryCompare(history, "selectedId", savedId)
+        fixture.edit("# Changed later")
+        verify(fixture.flush())
+        const restoreBtn = findChild(history, "restoreSnapshotButton")
+        tryCompare(restoreBtn, "enabled", true)
+        mouseClick(restoreBtn)
+        tryCompare(fixture, "source", "# Edited\n\nSecond paragraph")
+
+        // Switch to additional.md via HistoryDialog note switcher.
+        const switcher = findChild(history, "noteSwitcher")
+        tryCompare(switcher, "visible", true)
+        switcher.activated(1)
+        tryCompare(realWindow, "activeNote", fixtureAdditional)
+        history.close()
+        realWindow.mode = 1
+        const preview = findChild(realWindow, "markdownPreview")
+        tryVerify(() => preview.text.includes("Separate companion text"))
+        realWindow.mode = 2
+        const editor = findChild(realWindow, "markdownEditor")
+        tryCompare(editor, "text", "Separate companion text")
+        verify(fixture.source.startsWith("# Edited"))
+        realWindow.close()
+    }
+
     function test_wrapToWindow() {
-        window.mode = 0
+        window.mode = 1
         window.width = 300
         mock.preview = "<p>" + "LongUnbrokenMarkdownText".repeat(12) + "</p>"
         mock.changed()
@@ -192,7 +302,7 @@ TestCase {
         const preview = findChild(window, "markdownPreview")
         tryCompare(preview, "wrapMode", TextEdit.Wrap)
         tryCompare(pane, "contentWidth", pane.availableWidth)
-        window.mode = 1
+        window.mode = 2
         const editor = findChild(window, "markdownEditor")
         editor.text = "LongUnbrokenMarkdownText".repeat(12)
         tryCompare(editor, "wrapMode", TextEdit.Wrap)

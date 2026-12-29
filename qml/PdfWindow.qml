@@ -80,6 +80,17 @@ Controls.ApplicationWindow {
                 }
             }
             Controls.Button {
+                objectName: "clearPdf"
+                text: qsTr("Clear")
+                icon.name: "edit-clear"
+                visible: !!window.tools && (window.tools.pages > 0 || window.tools.message.length > 0)
+                enabled: !!window.tools && !window.tools.busy
+                Accessible.name: qsTr("Clear PDF")
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: qsTr("Clear current PDF and reset controls")
+                onClicked: window.tools.clear()
+            }
+            Controls.Button {
                 text: qsTr("Open PDF…")
                 icon.name: "document-open"
                 enabled: !!window.tools && !window.tools.busy

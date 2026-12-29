@@ -137,6 +137,141 @@ private slots:
         QVERIFY(copy.open(QIODevice::ReadOnly));
         QCOMPARE(copy.readAll(), "Local edits\n");
     }
+
+    void blockSourceMapAndRangeEdits()
+    {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("note.md");
+        const auto draft = directory.filePath("state/draft.json");
+        const QByteArray original =
+            "\xEF\xBB\xBF# Title\r\n\r\n"
+            "[ref]: https://example.com\r\n\r\n"
+            "See [ref].\r\n\r\n"
+            "- [ ] One\r\n  - [x] Two\r\n\r\n"
+            "<div>raw</div>\r\n\r\n"
+            "```md\r\n- [ ] Code\r\n```\r\n";
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(original), original.size());
+        file.close();
+
+        Note note(path, draft, 0);
+        const auto blocks = note.blocks();
+        QVERIFY(blocks.size() >= 6);
+        QCOMPARE(blocks[0].toMap()["raw"].toString(), "# Title");
+        QCOMPARE(blocks[0].toMap()["start"].toLongLong(), 3LL);
+        QVERIFY(blocks[0].toMap()["html"].toString().contains("<h1"));
+        // Link reference definition gap is preserved and editable.
+        QCOMPARE(blocks[1].toMap()["raw"].toString(), "[ref]: https://example.com");
+        QVERIFY(!blocks[1].toMap()["rendered"].toBool());
+        // Reference link resolves inside the standalone paragraph block.
+        QVERIFY(blocks[2].toMap()["html"].toString().contains("https://example.com"));
+        // Task list block carries the parser action link and flips only one marker byte.
+        const auto listHtml = blocks[3].toMap()["html"].toString();
+        const auto action = listHtml.section("href=\"", 1).section('"', 0, 0);
+        QVERIFY(action.startsWith("zettick-task:"));
+        QVERIFY(note.activateTask(action));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto expected = original;
+        expected[original.indexOf("[ ] One") + 1] = 'x';
+        QCOMPARE(file.readAll(), expected);
+        file.close();
+        // Raw HTML block is escaped safely rather than dropped or executed.
+        QVERIFY(blocks[4].toMap()["html"].toString().contains("&lt;div&gt;raw&lt;/div&gt;"));
+        QVERIFY(!blocks[4].toMap()["html"].toString().contains("<div>"));
+
+        // Range replacement preserves BOM and CRLF.
+        const auto updated = note.blocks();
+        const auto res = note.replaceRange(updated[0].toMap()["start"].toLongLong(),
+                                           updated[0].toMap()["end"].toLongLong(), "# Updated");
+        QVERIFY(res["ok"].toBool());
+        QVERIFY(note.flush());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto saved = file.readAll();
+        file.close();
+        QVERIFY(saved.startsWith("\xEF\xBB\xBF# Updated\r\n\r\n"));
+
+        // Empty append is a no-op; non-empty append adds CRLF separator.
+        QVERIFY(!note.appendBlock("").value("ok").toBool());
+        const auto appended = note.appendBlock("Tail");
+        QVERIFY(appended["ok"].toBool());
+        QVERIFY(note.flush());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll().endsWith("```\r\n\r\nTail"));
+    }
+
+    void revisionHistoryAndRestore()
+    {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("notes/note.md");
+        const auto draft = directory.filePath("state/draft.json");
+        const auto historyDir = directory.filePath("state/history");
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("v1\n");
+        file.close();
+
+        {
+            Note note(path, draft, 0, historyDir);
+            const auto dirPerms = QFile::permissions(historyDir);
+            QVERIFY(!(dirPerms & (QFileDevice::ReadGroup | QFileDevice::ReadOther)));
+            QCOMPARE(note.history().size(), 0);
+
+            note.edit("v2\n");
+            QVERIFY(note.flush());
+            // First overwrite snapshots the pre-edit disk baseline "v1\n".
+            QCOMPARE(note.history().size(), 1);
+            const auto v1Id = note.history().first().toMap()["id"].toString();
+            QCOMPARE(note.historyContent(v1Id), "v1\n");
+            const auto perms = QFile::permissions(QDir(historyDir).filePath(v1Id));
+            QVERIFY(!(perms & (QFileDevice::ReadGroup | QFileDevice::ReadOther)));
+
+            // Rapid subsequent saves within 60 s do not spam snapshots.
+            note.edit("v3\n");
+            QVERIFY(note.flush());
+            QCOMPARE(note.history().size(), 1);
+
+            // Manual snapshot pins current content and deduplicates repeats.
+            QVERIFY(note.saveSnapshot());
+            QCOMPARE(note.history().size(), 2);
+            const auto v3Id = note.history().first().toMap()["id"].toString();
+            QVERIFY(note.history().first().toMap()["matchesCurrent"].toBool());
+            QCOMPARE(note.historyContent(v3Id), "v3\n");
+            QVERIFY(note.saveSnapshot());
+            QCOMPARE(note.history().size(), 2);
+
+            // Path traversal is rejected.
+            QVERIFY(note.historyContent("../draft.json").isEmpty());
+            QVERIFY(!note.restoreSnapshot("../draft.json"));
+
+            // Restoring v1 keeps v3 in history and writes v1 to disk.
+            note.edit("v4 unsaved\n");
+            QVERIFY(note.restoreSnapshot(v1Id));
+            QCOMPARE(note.source(), "v1\n");
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), "v1\n");
+            file.close();
+            QCOMPARE(note.history().size(), 3);
+            QCOMPARE(note.historyContent(note.history().first().toMap()["id"].toString()), "v4 unsaved\n");
+        }
+
+        // Write a foreign-document snapshot into historyDir and confirm reload ignores it.
+        QFile foreign(QDir(historyDir).filePath("9999999999999-abcdef012345.json"));
+        QVERIFY(foreign.open(QIODevice::WriteOnly));
+        foreign.write(R"({"schema":1,"document":"/other/note.md","timestampMs":9999999999999,"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","source":"eA=="})");
+        foreign.close();
+
+        Note reloaded(path, draft, 0, historyDir);
+        QCOMPARE(reloaded.history().size(), 3);
+
+        // Pruning caps snapshots at 50 newest entries.
+        for (int i = 0; i < 55; ++i) {
+            reloaded.edit(QStringLiteral("entry %1\n").arg(i));
+            QVERIFY(reloaded.saveSnapshot());
+        }
+        QCOMPARE(reloaded.history().size(), 50);
+    }
 };
 QTEST_GUILESS_MAIN(NoteTest)
 #include "NoteTest.moc"

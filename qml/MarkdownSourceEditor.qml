@@ -19,6 +19,10 @@ Controls.ScrollView {
             naturalWidth = Math.ceil(editor.contentWidth + editor.leftPadding + editor.rightPadding)
     }
     onWrapTextChanged: Qt.callLater(updateScrollWidth)
+    onNoteChanged: {
+        if (editor.initialized)
+            editor.resetSource()
+    }
     contentWidth: wrapText ? availableWidth : Math.max(availableWidth, naturalWidth)
     Controls.ScrollBar.horizontal.policy: wrapText ? Controls.ScrollBar.AlwaysOff : Controls.ScrollBar.AsNeeded
 
@@ -27,6 +31,15 @@ Controls.ScrollView {
         objectName: pane.editorName
         property bool syncing: false
         property bool initialized: false
+
+        function resetSource() {
+            const source = pane.note ? pane.note.source.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "") : ""
+            syncing = true
+            text = source
+            cursorPosition = 0
+            syncing = false
+            Qt.callLater(pane.updateScrollWidth)
+        }
 
         function syncSource() {
             if (inputMethodComposing)

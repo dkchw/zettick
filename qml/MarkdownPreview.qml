@@ -72,7 +72,17 @@ Controls.ScrollView {
 
     property string preparedHtml
     property real preparedGutter: 0
-    Component.onCompleted: updatePreview()
+    property bool ready: false
+    Component.onCompleted: {
+        ready = true
+        updatePreview()
+    }
+    onNoteChanged: {
+        if (ready) {
+            preparedHtml = ""
+            updatePreview()
+        }
+    }
     onDocumentSizeChanged: Qt.callLater(updatePreview)
     onTargetSizeChanged: Qt.callLater(updatePreview)
     onPaletteChanged: Qt.callLater(updatePreview)

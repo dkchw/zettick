@@ -6,7 +6,11 @@ import org.kde.kirigami as Kirigami
 Controls.ToolBar {
     id: bar
     required property QtObject note
-    property QtObject additional
+    property QtObject otherNote
+    property string noteLabel: ""
+    readonly property string stateText: bar.note.status.length || (bar.otherNote && bar.otherNote.status.length)
+        ? qsTr("Needs attention") : bar.note.dirty || (bar.otherNote && bar.otherNote.dirty)
+            ? qsTr("Unsaved") : qsTr("Saved")
     padding: 0
     implicitHeight: Math.max(Kirigami.Units.gridUnit * 1.5, labels.implicitHeight + Kirigami.Units.smallSpacing)
 
@@ -17,9 +21,7 @@ Controls.ToolBar {
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
             elide: Text.ElideRight
-            text: bar.note.status.length || (bar.additional && bar.additional.status.length)
-                ? qsTr("Needs attention") : bar.note.dirty || (bar.additional && bar.additional.dirty)
-                    ? qsTr("Unsaved") : qsTr("Saved")
+            text: bar.noteLabel.length ? qsTr("%1 · %2").arg(bar.noteLabel, bar.stateText) : bar.stateText
         }
         Controls.ProgressBar {
             visible: bar.note.total > 0 && bar.width >= Kirigami.Units.gridUnit * 24

@@ -69,7 +69,11 @@ public:
 public slots:
     void applicationAvailable()
     {
-        m_note = std::make_unique<Note>(m_directory.filePath("note.md"), m_directory.filePath("draft.json"), 0);
+        QCoreApplication::setApplicationVersion(QStringLiteral(ZETTICK_VERSION));
+        m_note = std::make_unique<Note>(m_directory.filePath("note.md"), m_directory.filePath("draft.json"), 0,
+            m_directory.filePath("history/checklist"));
+        m_additional = std::make_unique<Note>(m_directory.filePath("additional.md"), m_directory.filePath("companion-draft.json"), 0,
+            m_directory.filePath("history/companion"));
     }
 
     void qmlEngineAvailable(QQmlEngine *engine)
@@ -77,6 +81,7 @@ public slots:
         engine->rootContext()->setContextProperty("testPdfTools", &m_pdf);
         engine->rootContext()->setContextProperty("testPdfOutput", QUrl::fromLocalFile(m_directory.path()));
         engine->rootContext()->setContextProperty("fixture", m_note.get());
+        engine->rootContext()->setContextProperty("fixtureAdditional", m_additional.get());
         engine->rootContext()->setContextProperty("nativeEvidence", this);
     }
 
@@ -84,6 +89,7 @@ private:
     PdfTools m_pdf;
     QTemporaryDir m_directory;
     std::unique_ptr<Note> m_note;
+    std::unique_ptr<Note> m_additional;
 };
 
 QUICK_TEST_MAIN_WITH_SETUP(zettick, QuickTestSetup)

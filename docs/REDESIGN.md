@@ -2,6 +2,9 @@
 
 Status: proposed requirements for Codex, based on ZETTICK-DESIGN.md and AGENTS.md. This is not a source-code audit or a verified implementation. Preserve existing working behavior unless explicitly superseded below. The original Guide.md remains the broader product roadmap; this specification supersedes conflicting interaction decisions for this milestone.
 
+> [!NOTE]
+> **Updated contract (post-0.2.1):** By user request, the note view modes (`Read`, `Edit`, `Split`) and separate `Companion` pane/toggle were superseded by Obsidian-style modes: **Auto** (default, block-level Live Preview where inactive blocks render with interactive checkboxes and clicking a block edits its raw Markdown in place), **Read** (selectable rendered Markdown with interactive checkboxes), and **Edit** (raw Markdown source). `additional.md` is preserved intact as a separate note accessible from the **Note history** dialog, which also provides private, document-scoped timestamped revision snapshots (baseline before edit, throttled 60 s saves, manual checkpoints, and undoable restore). Existing `wrapCompanion` config keys remain accepted for compatibility.
+
 ## 1. Scope and order
 
 1. Fix document modes, responsive note UI, theme consistency and checklist interaction.

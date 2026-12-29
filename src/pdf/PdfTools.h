@@ -31,6 +31,7 @@ public:
 
     Q_INVOKABLE QString folderPath(const QUrl &folder) const { return folder.toLocalFile(); }
     Q_INVOKABLE void load(const QUrl &file);
+    Q_INVOKABLE void clear();
     Q_INVOKABLE QString markdown(bool pageNumbers) const;
     Q_INVOKABLE void copyOutline(bool pageNumbers) const;
     Q_INVOKABLE QVariantMap plan(int boundary, const QString &cuts, bool individual, int maxLevel = 0) const;

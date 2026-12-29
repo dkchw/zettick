@@ -495,6 +495,16 @@ void PdfTools::load(const QUrl &file)
     watcher->setFuture(QtConcurrent::run(loadPdf, file.toLocalFile()));
 }
 
+void PdfTools::clear()
+{
+    if (m_busy || (!m_source && m_message.isEmpty()))
+        return;
+    m_source.reset();
+    m_message.clear();
+    emit changed();
+    emit loaded();
+}
+
 QString PdfTools::markdown(bool pageNumbers) const
 {
     QStringList lines;

@@ -410,6 +410,34 @@ private slots:
         QCOMPARE(thirdKids.at(0).toObject()["title"].toString(), QStringLiteral("Inside"));
         QCOMPARE(thirdKids.at(0).toObject()["destpageposfrom1"].toInt(), 2);
     }
+
+    void clearResetsSourceAndMessage()
+    {
+        PdfTools tools;
+        tools.load(QUrl::fromLocalFile(PDF_FIXTURE));
+        QTRY_VERIFY(!tools.busy());
+        QCOMPARE(tools.pages(), 8);
+        QVERIFY(!tools.fileName().isEmpty());
+        QVERIFY(!tools.markdown(true).isEmpty());
+        QTemporaryDir out;
+        tools.exportPdf(QUrl::fromLocalFile(out.path()), PdfTools::Bookmark, "", true, {1});
+        QTRY_VERIFY(!tools.busy());
+        QVERIFY(tools.message().startsWith("Saved to "));
+
+        tools.clear();
+        QCOMPARE(tools.pages(), 0);
+        QVERIFY(tools.fileName().isEmpty());
+        QVERIFY(tools.message().isEmpty());
+        QVERIFY(tools.markdown(true).isEmpty());
+        QCOMPARE(tools.bookmarkLevels().size(), 1);
+        QVERIFY(tools.plan(PdfTools::Bookmark, "", true)["ranges"].toList().isEmpty());
+        QVERIFY(tools.plan(PdfTools::Bookmark, "", true)["error"].toString().isEmpty());
+
+        tools.load(QUrl::fromLocalFile(QFileInfo(PDF_FIXTURE).dir().filePath("chapters.pdf")));
+        QTRY_VERIFY(!tools.busy());
+        QCOMPARE(tools.pages(), 8);
+        QCOMPARE(tools.fileName(), QStringLiteral("chapters.pdf"));
+    }
 };
 
 QTEST_GUILESS_MAIN(PdfTest)

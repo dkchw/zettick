@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(zettick VERSION 0.2.1 LANGUAGES CXX)
+project(zettick VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +21,7 @@ add_library(zettick-core STATIC
     src/pdf/PdfTools.cpp
     src/storage/Note.cpp
 )
-target_compile_definitions(zettick-core PRIVATE ZETTICK_QPDF="${QPDF_EXECUTABLE}")
+target_compile_definitions(zettick-core PUBLIC ZETTICK_VERSION="${PROJECT_VERSION}" PRIVATE ZETTICK_QPDF="${QPDF_EXECUTABLE}")
 target_include_directories(zettick-core PUBLIC src PRIVATE ${CMARK_INCLUDE_DIR})
 target_link_libraries(zettick-core PUBLIC Qt6::Core PRIVATE Qt6::Quick Qt6::Concurrent ${CMARK_EXTENSIONS_LIBRARY} ${CMARK_LIBRARY})
 
@@ -32,7 +32,8 @@ qt_add_executable(zettick
 qt_add_resources(zettick "qml" PREFIX "/" FILES
     qml/NoteWindow.qml qml/NoteToolbar.qml qml/NoteStatusBar.qml qml/ConflictBanner.qml
     qml/PdfWindow.qml qml/PdfDropArea.qml
-    qml/MarkdownPreview.qml qml/MarkdownSourceEditor.qml qml/SettingsDialog.qml
+    qml/MarkdownPreview.qml qml/MarkdownSourceEditor.qml qml/MarkdownLiveEditor.qml
+    qml/SettingsDialog.qml qml/HistoryDialog.qml qml/AboutDialog.qml
 )
 qt_add_resources(zettick "application_icon" PREFIX "/icons"
     BASE data/icons/hicolor/256x256/apps

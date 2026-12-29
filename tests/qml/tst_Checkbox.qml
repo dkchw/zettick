@@ -9,9 +9,10 @@ TestCase {
     NoteWindow {
         id: noteWindow
         note: fixture
+        mode: 1
     }
 
-    Component { id: savedWindow; NoteWindow { note: fixture } }
+    Component { id: savedWindow; NoteWindow { note: fixture; mode: 1 } }
 
     function test_openSavedChecklist() {
         fixture.edit("# Study checklist\n\n## Before the seminar\n\n- [ ] Read the chapter on memory\n- [x] Review the worked example\n- [ ] Compare your answer with the notes\n  - [ ] Mark the step that needs another look\n\n## Bring along\n\n- The practice questions\n- Your annotated copy")
@@ -34,6 +35,7 @@ TestCase {
     }
 
     function test_interaction() {
+        noteWindow.mode = 1
         fixture.edit("# Study checklist\n\n- [ ] First task\n  - [ ] Nested task\n- [x] Finished task\n\nOrdinary text is selectable.")
         verify(fixture.flush())
         const pane = findChild(noteWindow, "previewPane")
@@ -64,29 +66,47 @@ TestCase {
         noteWindow.mode = 2
         noteWindow.requestActivate()
         tryCompare(noteWindow, "active", true)
+        const editor = findChild(noteWindow, "markdownEditor")
+        verify(editor.text.includes("- [x] First task"))
+        noteWindow.mode = 1
+        tryVerify(() => second.visible)
         second.forceActiveFocus(Qt.TabFocusReason)
         tryCompare(second, "activeFocus", true)
         verify(nativeEvidence.pressSpace(second))
         tryCompare(fixture, "completed", 3)
         compare(second.checked, true)
-        const editor = findChild(noteWindow, "markdownEditor")
+        noteWindow.mode = 2
         verify(editor.text.includes("- [x] Nested task"))
         verify(editor.canUndo)
         editor.undo()
         verify(fixture.source.includes("- [ ] Nested task"))
         compare(fixture.completed, 2)
+
+        // In Auto mode, clicking a task checkbox toggles the byte without entering edit mode.
+        noteWindow.mode = 0
+        const live = findChild(noteWindow, "livePane")
+        tryVerify(() => live.blockTaskControl(1, 0) !== null)
+        const liveTask = live.blockTaskControl(1, 0)
+        tryVerify(() => liveTask.visible && liveTask.height >= 28)
+        const liveBlock = findChild(live, "liveBlock1")
+        waitForRendering(liveBlock)
+        const livePoint = liveTask.mapToItem(liveBlock, liveTask.width / 2, liveTask.height / 2)
+        mouseClick(liveBlock, livePoint.x, livePoint.y)
+        compare(fixture.completed, 1)
+        verify(fixture.source.includes("- [ ] First task"))
+        compare(live.activeIndex, -1)
     }
 
     function test_widthEvidence() {
         fixture.edit("# Study checklist\n\n## Review\n\n- [ ] Read the chapter\n  - [x] Check the worked example\n- [ ] Write a short summary and compare it against the practice questions\n\nA regular bullet list follows.\n\n- Reference material\n")
         verify(fixture.flush())
         for (const width of [240, 360, 600, 900]) {
-            noteWindow.mode = width >= 600 ? 2 : 0
+            noteWindow.mode = width >= 600 ? 0 : 1
             noteWindow.width = width
             tryCompare(noteWindow, "width", width)
             noteWindow.contentItem.forceActiveFocus(Qt.OtherFocusReason)
-            waitForRendering(findChild(noteWindow, "markdownPreview"))
-            const name = (width >= 600 ? "split-" : "read-") + width
+            waitForRendering(noteWindow.contentItem)
+            const name = (width >= 600 ? "auto-" : "read-") + width
             tryVerify(() => {
                 noteWindow.width = width
                 return nativeEvidence.capture(noteWindow, name, width)

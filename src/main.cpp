@@ -30,7 +30,7 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setApplicationName("zettick");
     app.setApplicationDisplayName("Zettick");
-    app.setApplicationVersion("0.2.1");
+    app.setApplicationVersion(QStringLiteral(ZETTICK_VERSION));
     app.setDesktopFileName("org.zettick.Zettick");
     app.setWindowIcon(QIcon::fromTheme(app.desktopFileName(), QIcon(":/icons/org.zettick.Zettick.png")));
     app.setQuitOnLastWindowClosed(false);
@@ -126,8 +126,8 @@ int main(int argc, char **argv)
             legacyDrafts.append(path);
         }
     }
-    Note note(library + "/notes/note.md", libraryState + "/checklist-draft.json", delay);
-    Note additional(library + "/notes/additional.md", libraryState + "/companion-draft.json", delay);
+    Note note(library + "/notes/note.md", libraryState + "/checklist-draft.json", delay, libraryState + "/history/checklist");
+    Note additional(library + "/notes/additional.md", libraryState + "/companion-draft.json", delay, libraryState + "/history/companion");
 
     AppSettings settings(library, appearance, general, trayConfig);
     TrayController tray(trayConfig.readEntry("enabled", true));
@@ -138,7 +138,7 @@ int main(int argc, char **argv)
 
     const auto available = app.primaryScreen() ? app.primaryScreen()->availableSize() : QSize(360, 600);
     const auto storedMode = session.value("mode", 0).toInt();
-    const auto mode = storedMode == 2 && session.value("modeSchema", 0).toInt() == 0 ? 0 : qBound(0, storedMode, 2);
+    const auto mode = session.value("modeSchema", 0).toInt() < 2 ? 0 : qBound(0, storedMode, 2);
     const bool previousVisible = session.value("visible", false).toBool();
     PdfTools pdfTools;
     QQmlApplicationEngine engine;
@@ -146,9 +146,6 @@ int main(int argc, char **argv)
         {"note", QVariant::fromValue(&note)}, {"additional", QVariant::fromValue(&additional)},
         {"settings", QVariant::fromValue(&settings)}, {"lifecycle", QVariant::fromValue(&lifecycle)},
         {"pdfTools", QVariant::fromValue(&pdfTools)}, {"mode", mode},
-        {"splitRatio", qBound(0.15, session.value("splitRatio", 0.5).toDouble(), 0.85)},
-        {"companionRatio", qBound(0.15, session.value("companionRatio", 0.34).toDouble(), 0.85)},
-        {"companionVisible", session.value("companionVisible", false).toBool()},
         {"width", qBound(240, session.value("width", window.readEntry("defaultWidth", 360)).toInt(), qMax(240, available.width()))},
         {"height", qBound(180, session.value("height", window.readEntry("defaultHeight", 600)).toInt(), qMax(180, available.height()))},
     });
@@ -160,10 +157,8 @@ int main(int argc, char **argv)
     lifecycle.attach(view);
 
     const auto saveWindow = [&] {
-        session.setValue("modeSchema", 1);
-        for (const auto *key : {"mode", "splitRatio", "companionRatio", "companionVisible"}) {
-            session.setValue(key, view->property(key));
-        }
+        session.setValue("modeSchema", 2);
+        session.setValue("mode", view->property("mode"));
         session.setValue("visible", lifecycle.shown());
         if (view->windowState() == Qt::WindowNoState) {
             session.setValue("width", view->width());
@@ -178,9 +173,6 @@ int main(int argc, char **argv)
     QObject::connect(view, &QWindow::heightChanged, &saveTimer, qOverload<>(&QTimer::start));
     QObject::connect(view, &QWindow::visibleChanged, &saveTimer, qOverload<>(&QTimer::start));
     QObject::connect(view, SIGNAL(modeChanged()), &saveTimer, SLOT(start()));
-    QObject::connect(view, SIGNAL(splitRatioChanged()), &saveTimer, SLOT(start()));
-    QObject::connect(view, SIGNAL(companionRatioChanged()), &saveTimer, SLOT(start()));
-    QObject::connect(view, SIGNAL(companionVisibleChanged()), &saveTimer, SLOT(start()));
     QObject::connect(&saveTimer, &QTimer::timeout, &app, saveWindow);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, saveWindow);
     QObject::connect(&app, &QGuiApplication::commitDataRequest, &app, [&](QSessionManager &manager) {
