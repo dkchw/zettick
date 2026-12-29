@@ -7,12 +7,14 @@ Controls.ApplicationWindow {
     id: root
 
     required property QtObject note
-    property QtObject additional
+    property QtObject repository
     property QtObject settings
     property QtObject pdfTools
     property QtObject lifecycle
-    property QtObject activeNote: note
+    readonly property QtObject activeNote: repository && repository.activeNote ? repository.activeNote : note
     property int mode: 0
+    property bool pdfActive: false
+    property int pdfTab: 1
     readonly property bool empty: !activeNote.source.trim().length
     readonly property real inset: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
     readonly property real noteFontSize: settings && settings.noteSize > 0
@@ -23,7 +25,7 @@ Controls.ApplicationWindow {
     property Item selectionPane
     readonly property string selectedText: selectionPane && selectionPane.visible ? selectionPane.selectedText : ""
 
-    title: activeNote === additional && additional ? qsTr("Zettick — Companion notes") : qsTr("Zettick")
+    title: activeNote && activeNote.fileName ? qsTr("%1 — Zettick").arg(activeNote.fileName) : qsTr("Zettick")
     color: palette.base
     visible: !lifecycle
     width: 360
@@ -46,11 +48,21 @@ Controls.ApplicationWindow {
     }
 
     function selectMode(index) {
-        if (root.mode === 0 && index !== 0)
+        if (!root.pdfActive && root.mode === 0 && index !== 0)
             liveEditor.deactivateBlock()
+        root.pdfActive = false
         root.mode = index
         if (index === 2)
             markdownSource.focusEditor()
+    }
+
+    function selectPdfTab(tab) {
+        if (!root.pdfTools)
+            return
+        if (!root.pdfActive && root.mode === 0)
+            liveEditor.deactivateBlock()
+        root.pdfTab = tab
+        root.pdfActive = true
     }
 
     function openSettings() { preferences.openSettings() }
@@ -59,35 +71,32 @@ Controls.ApplicationWindow {
     header: NoteToolbar {
         id: toolbar
         mode: root.mode
+        pdfActive: root.pdfActive
+        pdfTab: root.pdfTab
         canCopy: !root.empty
-        hasUnfinished: root.activeNote.completed < root.activeNote.total
         hasSelection: !!root.selectedText.length
         onSelectMode: index => root.selectMode(index)
+        onSelectPdfTab: tab => root.selectPdfTab(tab)
+        onPdfDropped: function(url) {
+            if (!root.pdfTools || root.pdfTools.busy)
+                return
+            root.selectPdfTab(1)
+            root.pdfTools.load(url)
+        }
         onOpenHistory: root.openHistory()
         hasPdfTools: !!root.pdfTools
-        onOpenPdfTools: pdfWindow.present(1)
         onOpenAbout: aboutDialog.openAbout()
         onOpenSettings: root.openSettings()
         onCopySource: root.activeNote.copySource()
         onCopySelection: root.activeNote.copySelection(root.selectedText)
-        onCopyUnfinished: root.activeNote.copyUnfinished()
     }
-
-    PdfWindow {
-        id: pdfWindow
-        objectName: "pdfWindow"
-        tools: root.pdfTools
-        transientParent: root
-        font: root.font
-    }
-    onVisibleChanged: if (!visible && pdfWindow.visible) pdfWindow.hide()
 
     PdfDropArea {
         anchors.fill: parent
         z: 3
         enabled: !!root.pdfTools && !root.pdfTools.busy
         onPdfDropped: function(url) {
-            pdfWindow.present()
+            root.pdfActive = true
             root.pdfTools.load(url)
         }
     }
@@ -101,12 +110,11 @@ Controls.ApplicationWindow {
     HistoryDialog {
         id: historyDialog
         ownerWindow: root
-        primaryNote: root.note
-        secondaryNote: root.additional
+        repository: root.repository
         activeNote: root.activeNote
-        onSwitchNote: function(target) {
+        onNoteSwitched: {
             liveEditor.deactivateBlock()
-            root.activeNote = target
+            root.pdfActive = false
         }
     }
 
@@ -124,14 +132,12 @@ Controls.ApplicationWindow {
     Shortcut { sequences: [StandardKey.Close]; onActivated: root.close() }
 
     function flushDocuments() {
-        const saved = note.flush()
-        const companionSaved = !additional || additional.flush()
-        return saved && companionSaved
+        return repository ? repository.flush() : note.flush()
     }
 
     function draftsPreserved() {
-        return (!note.dirty || note.hasRecoveryDraft)
-            && (!additional || !additional.dirty || additional.hasRecoveryDraft)
+        return repository ? (!repository.dirty || repository.hasRecoveryDraft)
+            : (!note.dirty || note.hasRecoveryDraft)
     }
 
     function confirmQuit() { quitDraft.open() }
@@ -179,7 +185,7 @@ Controls.ApplicationWindow {
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        currentIndex: root.mode
+        currentIndex: root.pdfActive ? 3 : root.mode
 
         MarkdownLiveEditor {
             id: liveEditor
@@ -207,7 +213,7 @@ Controls.ApplicationWindow {
                 anchors.centerIn: parent
                 width: parent.width - root.inset * 2
                 visible: root.empty
-                text: qsTr("No checklist yet")
+                text: qsTr("No note yet")
                 helpfulAction: Kirigami.Action {
                     icon.name: "document-edit"
                     text: qsTr("Write a note")
@@ -226,6 +232,12 @@ Controls.ApplicationWindow {
             documentSize: root.monoFontSize
             inset: root.inset
         }
+
+        PdfPane {
+            id: pdfPane
+            tools: root.pdfTools
+            currentTab: root.pdfTab
+        }
     }
 
     ConflictBanner {
@@ -234,16 +246,14 @@ Controls.ApplicationWindow {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        note: root.note
-        additional: root.additional
+        note: root.activeNote
         legacyDraft: root.lifecycle ? root.lifecycle.legacyDraft : ""
+        visible: !root.pdfActive && (banner.affected !== null || legacyDraft.length > 0)
         z: 2
     }
 
     footer: NoteStatusBar {
         id: status
         note: root.activeNote
-        otherNote: root.activeNote === root.note ? root.additional : root.note
-        noteLabel: root.activeNote === root.additional && root.additional ? qsTr("Companion notes") : ""
     }
 }

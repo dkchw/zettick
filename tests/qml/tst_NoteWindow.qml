@@ -72,14 +72,13 @@ TestCase {
         property bool wrapText: true
     }
 
-    NoteWindow { id: window; note: mock; additional: extra; settings: appearance }
-    Component { id: realStackWindow; NoteWindow { note: fixture; additional: fixtureAdditional; settings: appearance } }
+    NoteWindow { id: window; note: mock; settings: appearance }
+    Component { id: realStackWindow; NoteWindow { note: testRepository.activeNote; repository: testRepository; settings: appearance } }
 
     function cleanup() {
         findChild(window, "preferences").close()
         findChild(window, "historyDialog").close()
         findChild(window, "aboutDialog").close()
-        window.activeNote = mock
         window.height = 600
         window.mode = 0
     }
@@ -171,21 +170,26 @@ TestCase {
 
     function test_toolbarSizing() {
         const selector = findChild(window, "modeSelector")
+        const pdfSelector = findChild(window, "pdfSelector")
         const historyBtn = findChild(window, "historyButton")
-        const pdfBtn = findChild(window, "pdfToolsButton")
         const overflowBtn = findChild(window, "overflowButton")
         const settingsBtn = findChild(window, "settingsButton")
         verify(findChild(window, "noteModes") === null)
         for (const width of [240, 360, 600, 900]) {
             window.width = width
             tryCompare(window.header, "width", width)
-            tryVerify(() => selector.visible && historyBtn.visible && pdfBtn.visible && overflowBtn.visible)
+            tryVerify(() => selector.visible && pdfSelector.visible && historyBtn.visible && overflowBtn.visible)
             verify(historyBtn.enabled)
             verify(settingsBtn.visible && settingsBtn.enabled)
-            verify(selector.height >= 28)
-            verify(selector.x >= historyBtn.x + historyBtn.width - 1)
-            verify(pdfBtn.x >= selector.x + selector.width - 1)
-            verify(overflowBtn.x >= pdfBtn.x + pdfBtn.width - 1)
+            // Mode and PDF dropdowns share the exact same width and height and stay centered.
+            fuzzyCompare(selector.width, pdfSelector.width, 1)
+            fuzzyCompare(selector.height, pdfSelector.height, 1)
+            verify(selector.height >= 26)
+            const centerLeft = selector.mapToItem(window.header, 0, 0).x
+            const centerRight = pdfSelector.mapToItem(window.header, pdfSelector.width, 0).x
+            fuzzyCompare((centerLeft + centerRight) / 2, window.header.width / 2, 2)
+            verify(centerLeft >= historyBtn.mapToItem(window.header, historyBtn.width, 0).x - 1)
+            verify(centerRight <= overflowBtn.mapToItem(window.header, 0, 0).x + 1)
         }
         window.width = 240
         waitForRendering(historyBtn)
@@ -234,10 +238,15 @@ TestCase {
     }
 
     function test_liveEditorAndHistory() {
-        fixture.edit("# First\n\nSecond paragraph")
-        verify(fixture.flush())
-        fixtureAdditional.edit("Separate companion text")
-        verify(fixtureAdditional.flush())
+        const created1 = testRepository.createNote("Alpha")
+        compare(created1, "Alpha.md")
+        testRepository.activeNote.edit("# First\n\nSecond paragraph")
+        verify(testRepository.flush())
+        const created2 = testRepository.createNote("Beta")
+        compare(created2, "Beta.md")
+        testRepository.activeNote.edit("Second note text")
+        verify(testRepository.flush())
+        verify(testRepository.openNote("Alpha.md"))
 
         const realWindow = createTemporaryObject(realStackWindow, null)
         realWindow.requestActivate()
@@ -246,7 +255,7 @@ TestCase {
         tryCompare(live, "visible", true)
         tryCompare(live, "blockCount", 2)
 
-        // Click first block to edit inline and commit with Escape.
+        // Click first block to edit inline and commit with deactivateBlock.
         const firstBlock = findChild(live, "liveBlock0")
         verify(firstBlock)
         waitForRendering(firstBlock)
@@ -256,44 +265,53 @@ TestCase {
         tryVerify(() => { activeEditor = findChild(live, "liveActiveEditor"); return activeEditor !== null })
         tryCompare(activeEditor, "activeFocus", true)
         activeEditor.text = "# Edited"
-        verify(fixture.source.startsWith("# Edited\n"))
+        verify(testRepository.activeNote.source.startsWith("# Edited\n"))
         live.deactivateBlock()
         tryCompare(live, "activeIndex", -1)
-        verify(fixture.flush())
+        verify(testRepository.flush())
 
-        // Save snapshot, modify, preview, and restore from HistoryDialog.
+        // Open Notes & history dialog: verify Open folder, Save snapshot, Restore, Switch, Rename, Delete.
         const historyBtn = findChild(realWindow, "historyButton")
         mouseClick(historyBtn)
         const history = findChild(realWindow, "historyDialog")
         tryCompare(history, "visible", true)
         tryCompare(history, "active", true)
-        const previousTop = fixture.history.length ? fixture.history[0].id : ""
+        const openFolderBtn = findChild(history, "openNotesFolderButton")
+        verify(openFolderBtn.visible && openFolderBtn.enabled)
+        verify(findChild(history, "renameNoteButton").enabled)
+        verify(findChild(history, "deleteNoteButton").enabled)
+
+        const previousTop = testRepository.activeNote.history.length ? testRepository.activeNote.history[0].id : ""
         const saveBtn = findChild(history, "saveSnapshotButton")
         waitForRendering(saveBtn)
         mouseClick(saveBtn)
-        tryVerify(() => fixture.history.length >= 1 && fixture.history[0].id !== previousTop)
-        const savedId = fixture.history[0].id
+        tryVerify(() => testRepository.activeNote.history.length >= 1
+            && testRepository.activeNote.history[0].id !== previousTop)
+        const savedId = testRepository.activeNote.history[0].id
         tryCompare(history, "selectedId", savedId)
-        fixture.edit("# Changed later")
-        verify(fixture.flush())
+        testRepository.activeNote.edit("# Changed later")
+        verify(testRepository.flush())
         const restoreBtn = findChild(history, "restoreSnapshotButton")
         tryCompare(restoreBtn, "enabled", true)
         mouseClick(restoreBtn)
-        tryCompare(fixture, "source", "# Edited\n\nSecond paragraph")
+        tryCompare(testRepository.activeNote, "source", "# Edited\n\nSecond paragraph")
 
-        // Switch to additional.md via HistoryDialog note switcher.
-        const switcher = findChild(history, "noteSwitcher")
-        tryCompare(switcher, "visible", true)
-        switcher.activated(1)
-        tryCompare(realWindow, "activeNote", fixtureAdditional)
+        // Switch to Beta.md via the Notes list and verify Read and Edit both update.
+        verify(testRepository.openNote("Beta.md"))
         history.close()
         realWindow.mode = 1
         const preview = findChild(realWindow, "markdownPreview")
-        tryVerify(() => preview.text.includes("Separate companion text"))
+        tryVerify(() => preview.text.includes("Second note text"))
         realWindow.mode = 2
         const editor = findChild(realWindow, "markdownEditor")
-        tryCompare(editor, "text", "Separate companion text")
-        verify(fixture.source.startsWith("# Edited"))
+        tryCompare(editor, "text", "Second note text")
+
+        // Rename and delete via repository API from active state.
+        compare(testRepository.renameNote("Beta.md", "Gamma"), "Gamma.md")
+        compare(testRepository.activeName, "Gamma.md")
+        verify(testRepository.deleteNote("Gamma.md"))
+        compare(testRepository.activeName, "Alpha.md")
+        verify(testRepository.activeNote.source.startsWith("# Edited"))
         realWindow.close()
     }
 

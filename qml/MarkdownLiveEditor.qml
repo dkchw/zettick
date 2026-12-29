@@ -494,7 +494,7 @@ Controls.ScrollView {
                 padding: Kirigami.Units.smallSpacing
                 background: pane.activeIndex === -2 ? activeFrame : null
                 placeholderText: blockModel.count === 0
-                    ? qsTr("Write Markdown or a checklist…") : qsTr("New block…")
+                    ? qsTr("Write Markdown…") : qsTr("New block…")
                 Accessible.name: qsTr("New Markdown block")
                 selectByMouse: true
                 textFormat: TextEdit.PlainText

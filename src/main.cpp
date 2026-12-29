@@ -2,7 +2,7 @@
 #include "app/ApplicationLifecycle.h"
 #include "app/InstanceController.h"
 #include "app/TrayController.h"
-#include "storage/Note.h"
+#include "storage/NoteRepository.h"
 #include "pdf/PdfTools.h"
 
 #include <KColorScheme>
@@ -126,12 +126,11 @@ int main(int argc, char **argv)
             legacyDrafts.append(path);
         }
     }
-    Note note(library + "/notes/note.md", libraryState + "/checklist-draft.json", delay, libraryState + "/history/checklist");
-    Note additional(library + "/notes/additional.md", libraryState + "/companion-draft.json", delay, libraryState + "/history/companion");
+    NoteRepository notes(library, libraryState, delay, session.value("activeNote", "note.md").toString());
 
     AppSettings settings(library, appearance, general, trayConfig);
     TrayController tray(trayConfig.readEntry("enabled", true));
-    ApplicationLifecycle lifecycle(note, additional, tray, legacyDrafts.join("\n"),
+    ApplicationLifecycle lifecycle(notes, tray, legacyDrafts.join("\n"),
         general.readEntry("closeAction", "tray"), general.readEntry("minimizeAction", "normal"),
         trayConfig.readEntry("primaryAction", "toggle"));
     QObject::connect(&instance, &InstanceController::commandReceived, &lifecycle, &ApplicationLifecycle::command);
@@ -143,7 +142,8 @@ int main(int argc, char **argv)
     PdfTools pdfTools;
     QQmlApplicationEngine engine;
     engine.setInitialProperties({
-        {"note", QVariant::fromValue(&note)}, {"additional", QVariant::fromValue(&additional)},
+        {"note", QVariant::fromValue(notes.activeNote())},
+        {"repository", QVariant::fromValue(&notes)},
         {"settings", QVariant::fromValue(&settings)}, {"lifecycle", QVariant::fromValue(&lifecycle)},
         {"pdfTools", QVariant::fromValue(&pdfTools)}, {"mode", mode},
         {"width", qBound(240, session.value("width", window.readEntry("defaultWidth", 360)).toInt(), qMax(240, available.width()))},
@@ -159,6 +159,7 @@ int main(int argc, char **argv)
     const auto saveWindow = [&] {
         session.setValue("modeSchema", 2);
         session.setValue("mode", view->property("mode"));
+        session.setValue("activeNote", notes.activeName());
         session.setValue("visible", lifecycle.shown());
         if (view->windowState() == Qt::WindowNoState) {
             session.setValue("width", view->width());
@@ -173,6 +174,7 @@ int main(int argc, char **argv)
     QObject::connect(view, &QWindow::heightChanged, &saveTimer, qOverload<>(&QTimer::start));
     QObject::connect(view, &QWindow::visibleChanged, &saveTimer, qOverload<>(&QTimer::start));
     QObject::connect(view, SIGNAL(modeChanged()), &saveTimer, SLOT(start()));
+    QObject::connect(&notes, &NoteRepository::activeNoteChanged, &saveTimer, qOverload<>(&QTimer::start));
     QObject::connect(&saveTimer, &QTimer::timeout, &app, saveWindow);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, saveWindow);
     QObject::connect(&app, &QGuiApplication::commitDataRequest, &app, [&](QSessionManager &manager) {

@@ -2,7 +2,7 @@
 
 #include <QObject>
 
-class Note;
+class NoteRepository;
 class TrayController;
 class QWindow;
 
@@ -12,7 +12,7 @@ class ApplicationLifecycle : public QObject
     Q_PROPERTY(QString legacyDraft MEMBER m_legacyDraft CONSTANT)
 
 public:
-    ApplicationLifecycle(Note &note, Note &additional, TrayController &tray, QString legacyDraft,
+    ApplicationLifecycle(NoteRepository &notes, TrayController &tray, QString legacyDraft,
                          QString closeAction, QString minimizeAction, QString clickAction);
     void attach(QWindow *window);
     void startup(const QString &command, const QString &startupAction, bool previousVisible, const QString &token);
@@ -30,8 +30,7 @@ private:
     void openSettings(const QString &token = {});
     bool draftsPreserved() const;
 
-    Note &m_note;
-    Note &m_additional;
+    NoteRepository &m_notes;
     TrayController &m_tray;
     QWindow *m_window = nullptr;
     QString m_legacyDraft;

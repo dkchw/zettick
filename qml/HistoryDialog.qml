@@ -7,17 +7,20 @@ Controls.ApplicationWindow {
     id: dialog
     objectName: "historyDialog"
     required property Window ownerWindow
-    required property QtObject primaryNote
-    property QtObject secondaryNote
     required property QtObject activeNote
-    signal switchNote(QtObject target)
+    property QtObject repository
+    signal noteSwitched()
 
     property string selectedId: ""
     property string selectedContent: ""
     property bool selectedMatchesCurrent: false
+    property string targetNoteName: ""
+    readonly property var noteEntries: repository && repository.notes ? repository.notes : []
+    readonly property bool activeNoteSavedOnDisk: !!repository
+        && noteEntries.some(item => item.name === repository.activeName)
     readonly property var entries: activeNote && activeNote.history ? activeNote.history : []
 
-    title: qsTr("Note history")
+    title: qsTr("Notes & history")
     transientParent: ownerWindow
     flags: Qt.Dialog
     modality: Qt.WindowModal
@@ -27,8 +30,8 @@ Controls.ApplicationWindow {
     color: palette.window
     minimumWidth: Math.min(screen.desktopAvailableWidth, Kirigami.Units.gridUnit * 16)
     minimumHeight: Math.min(screen.desktopAvailableHeight, Kirigami.Units.gridUnit * 14)
-    width: Math.min(screen.desktopAvailableWidth, Math.max(420, Kirigami.Units.gridUnit * 28))
-    height: Math.min(screen.desktopAvailableHeight, Math.max(440, Kirigami.Units.gridUnit * 26))
+    width: Math.min(screen.desktopAvailableWidth, Math.max(460, Kirigami.Units.gridUnit * 30))
+    height: Math.min(screen.desktopAvailableHeight, Math.max(520, Kirigami.Units.gridUnit * 32))
 
     Connections {
         target: dialog.ownerWindow
@@ -38,11 +41,15 @@ Controls.ApplicationWindow {
         target: dialog.activeNote
         function onHistoryChanged() { dialog.syncSelection() }
     }
+    onActiveNoteChanged: {
+        dialog.selectedId = ""
+        dialog.syncSelection()
+    }
     Shortcut { sequence: "Escape"; onActivated: dialog.close() }
 
     function syncSelection() {
         const list = dialog.entries
-        if (!list.length) {
+        if (!list.length || !dialog.activeNote) {
             dialog.selectedId = ""
             dialog.selectedContent = ""
             dialog.selectedMatchesCurrent = false
@@ -58,46 +65,126 @@ Controls.ApplicationWindow {
 
     function openHistory() {
         feedback.text = ""
-        if (dialog.secondaryNote)
-            noteSwitcher.currentIndex = dialog.activeNote === dialog.secondaryNote ? 1 : 0
+        if (dialog.repository)
+            dialog.repository.refresh()
         dialog.selectedId = ""
         dialog.syncSelection()
         show()
         requestActivate()
     }
 
+    function openRename(name) {
+        dialog.targetNoteName = name
+        const stem = name.replace(/\.md$/i, "")
+        renameField.text = stem
+        renameError.text = ""
+        renameDialog.open()
+        Qt.callLater(() => {
+            renameField.forceActiveFocus()
+            renameField.selectAll()
+        })
+    }
+
+    function openDelete(name) {
+        dialog.targetNoteName = name
+        deleteDialog.open()
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Kirigami.Units.largeSpacing * 2
-        spacing: Kirigami.Units.largeSpacing
+        spacing: Kirigami.Units.smallSpacing
 
-        RowLayout {
+        Flow {
+            visible: !!dialog.repository
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
-            Controls.ComboBox {
-                id: noteSwitcher
-                objectName: "noteSwitcher"
-                visible: !!dialog.secondaryNote
-                Layout.fillWidth: true
-                Accessible.name: qsTr("Active note")
-                model: dialog.secondaryNote ? [
-                    qsTr("Checklist (%1)").arg(dialog.primaryNote.fileName),
-                    qsTr("Companion notes (%1)").arg(dialog.secondaryNote.fileName)
-                ] : []
-                onActivated: function(index) {
-                    const next = index === 1 ? dialog.secondaryNote : dialog.primaryNote
-                    if (next !== dialog.activeNote) {
-                        feedback.text = ""
-                        dialog.selectedId = ""
-                        dialog.switchNote(next)
-                        Qt.callLater(dialog.syncSelection)
+            Controls.Button {
+                objectName: "newNoteButton"
+                text: qsTr("New note")
+                icon.name: "document-new"
+                onClicked: {
+                    const created = dialog.repository.createNote()
+                    if (created.length) {
+                        feedback.text = qsTr("Created %1.").arg(created)
+                        dialog.noteSwitched()
+                    } else {
+                        feedback.text = dialog.repository.message
                     }
                 }
             }
+            Controls.Button {
+                objectName: "renameNoteButton"
+                text: qsTr("Rename")
+                icon.name: "edit-rename"
+                enabled: dialog.activeNoteSavedOnDisk
+                onClicked: dialog.openRename(dialog.repository.activeName)
+            }
+            Controls.Button {
+                objectName: "deleteNoteButton"
+                text: qsTr("Delete")
+                icon.name: "edit-delete"
+                enabled: dialog.activeNoteSavedOnDisk
+                onClicked: dialog.openDelete(dialog.repository.activeName)
+            }
+            Controls.Button {
+                objectName: "openNotesFolderButton"
+                text: qsTr("Open folder")
+                icon.name: "folder-open"
+                onClicked: dialog.repository.openNotesFolder()
+            }
+        }
+
+        Controls.Label {
+            visible: !!dialog.repository
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            text: qsTr("Saved notes")
+            font.weight: Font.DemiBold
+        }
+
+        Controls.Label {
+            visible: !!dialog.repository && dialog.noteEntries.length === 0
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: qsTr("No saved notes yet. Start typing or click New note.")
+        }
+
+        Controls.ScrollView {
+            visible: !!dialog.repository && dialog.noteEntries.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(Kirigami.Units.gridUnit * 7, Math.max(0, notesList.contentHeight))
+            clip: true
+            ListView {
+                id: notesList
+                objectName: "notesList"
+                model: dialog.noteEntries
+                delegate: Controls.ItemDelegate {
+                    id: noteDelegate
+                    required property var modelData
+                    width: ListView.view.width
+                    highlighted: !!dialog.repository && dialog.repository.activeName === modelData.name
+                    text: modelData.name
+                    onClicked: {
+                        if (dialog.repository.openNote(noteDelegate.modelData.name)) {
+                            feedback.text = ""
+                            dialog.noteSwitched()
+                        } else {
+                            feedback.text = dialog.repository.message
+                        }
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
             Controls.Label {
-                visible: !dialog.secondaryNote
                 Layout.fillWidth: true
-                text: dialog.activeNote ? dialog.activeNote.fileName : ""
+                text: dialog.activeNote
+                    ? qsTr("History — %1").arg(dialog.activeNote.fileName) : qsTr("History")
+                font.weight: Font.DemiBold
                 elide: Text.ElideMiddle
                 textFormat: Text.PlainText
             }
@@ -125,7 +212,7 @@ Controls.ApplicationWindow {
 
         Controls.ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(Kirigami.Units.gridUnit * 8, Math.max(0, historyList.contentHeight))
+            Layout.preferredHeight: Math.min(Kirigami.Units.gridUnit * 7, Math.max(0, historyList.contentHeight))
             visible: dialog.entries.length > 0
             clip: true
             ListView {
@@ -158,9 +245,9 @@ Controls.ApplicationWindow {
                         }
                     }
                     onClicked: {
-                        dialog.selectedId = modelData.id
-                        dialog.selectedMatchesCurrent = !!modelData.matchesCurrent
-                        dialog.selectedContent = dialog.activeNote.historyContent(modelData.id)
+                        dialog.selectedId = entryDelegate.modelData.id
+                        dialog.selectedMatchesCurrent = !!entryDelegate.modelData.matchesCurrent
+                        dialog.selectedContent = dialog.activeNote.historyContent(entryDelegate.modelData.id)
                         feedback.text = ""
                     }
                 }
@@ -199,6 +286,66 @@ Controls.ApplicationWindow {
         Item {
             Layout.fillHeight: true
             visible: dialog.selectedId.length === 0
+        }
+    }
+
+    Controls.Dialog {
+        id: renameDialog
+        objectName: "renameDialog"
+        parent: Controls.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 16, Kirigami.Units.gridUnit * 22)
+        title: qsTr("Rename note")
+        modal: true
+        standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
+        onAccepted: {
+            const renamed = dialog.repository.renameNote(dialog.targetNoteName, renameField.text)
+            if (renamed.length) {
+                feedback.text = qsTr("Renamed to %1.").arg(renamed)
+                dialog.noteSwitched()
+            } else {
+                renameError.text = dialog.repository.message
+                Qt.callLater(() => renameDialog.open())
+            }
+        }
+        contentItem: ColumnLayout {
+            Controls.TextField {
+                id: renameField
+                objectName: "renameField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Note name")
+                Accessible.name: qsTr("New note name")
+                onAccepted: renameDialog.accept()
+            }
+            Controls.Label {
+                id: renameError
+                visible: text.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
+    Controls.Dialog {
+        id: deleteDialog
+        objectName: "deleteDialog"
+        parent: Controls.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 16, Kirigami.Units.gridUnit * 22)
+        title: qsTr("Delete note?")
+        modal: true
+        standardButtons: Controls.Dialog.Yes | Controls.Dialog.Cancel
+        onAccepted: {
+            const ok = dialog.repository.deleteNote(dialog.targetNoteName)
+            feedback.text = ok
+                ? qsTr("Deleted %1.").arg(dialog.targetNoteName)
+                : dialog.repository.message
+            if (ok)
+                dialog.noteSwitched()
+        }
+        contentItem: Controls.Label {
+            wrapMode: Text.WordWrap
+            text: qsTr("Delete \"%1\" permanently? This cannot be undone.").arg(dialog.targetNoteName)
         }
     }
 

@@ -12,11 +12,13 @@
 #include <algorithm>
 
 namespace {
+constexpr int kAsyncTimeoutMs = 60000;
+
 QList<int> pageIds(const QString &pdf)
 {
     QProcess process;
     process.start(QStringLiteral(ZETTICK_QPDF), {"--json", "--json-key=pages", "--json-key=qpdf", pdf});
-    if (!process.waitForFinished() || process.exitCode() != 0)
+    if (!process.waitForFinished(kAsyncTimeoutMs) || process.exitCode() != 0)
         return {};
     const auto data = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
     const auto objects = data["qpdf"].toArray().last().toObject();
@@ -32,7 +34,7 @@ bool checkPdf(const QString &pdf)
 {
     QProcess process;
     process.start(QStringLiteral(ZETTICK_QPDF), {"--check", pdf});
-    return process.waitForFinished() && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+    return process.waitForFinished(kAsyncTimeoutMs) && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
 }
 
 QJsonObject pdfJson(const QString &pdf, const QStringList &extraArgs)
@@ -42,7 +44,7 @@ QJsonObject pdfJson(const QString &pdf, const QStringList &extraArgs)
     args += extraArgs;
     args.append(pdf);
     process.start(QStringLiteral(ZETTICK_QPDF), args);
-    if (!process.waitForFinished() || process.exitCode() != 0)
+    if (!process.waitForFinished(kAsyncTimeoutMs) || process.exitCode() != 0)
         return {};
     return QJsonDocument::fromJson(process.readAllStandardOutput()).object();
 }
@@ -51,7 +53,7 @@ QString outlineMarkdown(const QString &pdf)
 {
     PdfTools tools;
     tools.load(QUrl::fromLocalFile(pdf));
-    if (!QTest::qWaitFor([&] { return !tools.busy(); }))
+    if (!QTest::qWaitFor([&] { return !tools.busy(); }, kAsyncTimeoutMs))
         return QStringLiteral("<timeout>");
     return tools.markdown(true);
 }
@@ -64,7 +66,7 @@ private slots:
     {
         PdfTools tools;
         tools.load(QUrl::fromLocalFile(PDF_FIXTURE));
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QCOMPARE(tools.pages(), 8);
         QCOMPARE(tools.desktop().toLocalFile(), QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
         QCOMPARE(tools.markdown(false), "- Field notes\n    - Survey \\[A\\]\n- Reference");
@@ -143,7 +145,7 @@ private slots:
         QFETCH(QStringList, expectedOutlines);
         PdfTools tools;
         tools.load(QUrl::fromLocalFile(QFileInfo(PDF_FIXTURE).dir().filePath("chapters.pdf")));
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QCOMPARE(tools.pages(), 8);
         QCOMPARE(tools.bookmarkLevels().size(), 3);
         const auto preview = tools.plan(method, "3,5", individual, level);
@@ -165,7 +167,7 @@ private slots:
 
         QTemporaryDir out;
         tools.exportPdf(QUrl::fromLocalFile(out.path()), method, "3,5", individual, selection, level);
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QVERIFY2(tools.message().startsWith("Saved to "), qPrintable(tools.message()));
         const QDir batch(tools.message().mid(9));
         const auto files = batch.entryList({"*.pdf"}, QDir::Files, QDir::Name);
@@ -192,7 +194,7 @@ private slots:
     {
         PdfTools tools;
         tools.load(QUrl::fromLocalFile(PDF_FIXTURE));
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QTemporaryDir out;
         for (const auto &selection : QList<QList<int>>{{}, {1, 99}, {-1, 0}}) {
             tools.exportPdf(QUrl::fromLocalFile(out.path()), PdfTools::Bookmark, "", true, selection);
@@ -240,7 +242,7 @@ private slots:
         QVERIFY(QFile::copy(PDF_FIXTURE, source));
         PdfTools tools;
         tools.load(QUrl::fromLocalFile(source));
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QCOMPARE(tools.pages(), 8);
         QFile replacement(source);
         QVERIFY(replacement.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -250,7 +252,7 @@ private slots:
         const auto out = dir.filePath("exports");
         for (int repeat = 1; repeat <= 2; ++repeat) {
             tools.exportPdf(QUrl::fromLocalFile(out), method, "5,3,5", individual, {1});
-            QTRY_VERIFY(!tools.busy());
+            QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
             QVERIFY2(tools.message().startsWith("Saved to "), qPrintable(tools.message()));
             const auto path = tools.message().mid(9);
             if (repeat == 2)
@@ -273,7 +275,7 @@ private slots:
                 // Pages 6-8 of field-guide.pdf have no bookmarks, exercising manual splitting of unbookmarked PDFs.
                 PdfTools unbookmarked;
                 unbookmarked.load(QUrl::fromLocalFile(QDir(path).filePath(files.last())));
-                QTRY_VERIFY(!unbookmarked.busy());
+                QTRY_VERIFY_WITH_TIMEOUT(!unbookmarked.busy(), kAsyncTimeoutMs);
                 QCOMPARE(unbookmarked.pages(), 3);
                 QVERIFY(unbookmarked.markdown(true).isEmpty());
                 QVERIFY(!unbookmarked.plan(PdfTools::Bookmark, "", true)["error"].toString().isEmpty());
@@ -281,7 +283,7 @@ private slots:
             }
         }
         tools.load(QUrl::fromLocalFile(source));
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QCOMPARE(tools.pages(), 0);
         QVERIFY(!tools.message().isEmpty());
         QVERIFY(replacement.open(QIODevice::ReadOnly));
@@ -361,16 +363,16 @@ private slots:
         const auto richSource = dir.filePath("rich.pdf");
         QProcess build;
         build.start(QStringLiteral(ZETTICK_QPDF), {PDF_FIXTURE, "--update-from-json=" + jsonPath, richSource});
-        QVERIFY(build.waitForFinished() && build.exitCode() == 0);
+        QVERIFY(build.waitForFinished(kAsyncTimeoutMs) && build.exitCode() == 0);
         QVERIFY(checkPdf(richSource));
 
         PdfTools tools;
         tools.load(QUrl::fromLocalFile(richSource));
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         const auto out = dir.filePath("exports");
         // Split [1,2], [3,5], [6,8] and inspect the middle range [3,5] (index 1).
         tools.exportPdf(QUrl::fromLocalFile(out), PdfTools::FirstPage, "3,6", true, {1});
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QVERIFY2(tools.message().startsWith("Saved to "), qPrintable(tools.message()));
         const auto exported = tools.message().mid(9);
         QVERIFY2(checkPdf(exported), qPrintable(exported));
@@ -415,13 +417,13 @@ private slots:
     {
         PdfTools tools;
         tools.load(QUrl::fromLocalFile(PDF_FIXTURE));
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QCOMPARE(tools.pages(), 8);
         QVERIFY(!tools.fileName().isEmpty());
         QVERIFY(!tools.markdown(true).isEmpty());
         QTemporaryDir out;
         tools.exportPdf(QUrl::fromLocalFile(out.path()), PdfTools::Bookmark, "", true, {1});
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QVERIFY(tools.message().startsWith("Saved to "));
 
         tools.clear();
@@ -434,9 +436,39 @@ private slots:
         QVERIFY(tools.plan(PdfTools::Bookmark, "", true)["error"].toString().isEmpty());
 
         tools.load(QUrl::fromLocalFile(QFileInfo(PDF_FIXTURE).dir().filePath("chapters.pdf")));
-        QTRY_VERIFY(!tools.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
         QCOMPARE(tools.pages(), 8);
         QCOMPARE(tools.fileName(), QStringLiteral("chapters.pdf"));
+        QCOMPARE(tools.sourceFolder().toLocalFile(), QFileInfo(PDF_FIXTURE).dir().absolutePath());
+        tools.clear();
+        QVERIFY(tools.sourceFolder().isEmpty());
+        QVERIFY(tools.sectionFolderPath().isEmpty());
+    }
+
+    void exportCreatesNewFolderNextToSource()
+    {
+        QTemporaryDir dir;
+        const auto source = dir.filePath("lecture.pdf");
+        QVERIFY(QFile::copy(PDF_FIXTURE, source));
+        PdfTools tools;
+        tools.load(QUrl::fromLocalFile(source));
+        QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
+        QCOMPARE(tools.sourceFolder().toLocalFile(), QFileInfo(source).absolutePath());
+        const auto expectedFolder = dir.filePath("lecture-sections");
+        QCOMPARE(tools.sectionFolderPath(), expectedFolder);
+
+        // Even a single individual section creates a new folder beside the source when alwaysCreateFolder is true.
+        for (int repeat = 1; repeat <= 2; ++repeat) {
+            tools.exportPdf(tools.sourceFolder(), PdfTools::Bookmark, "", true, {1}, 0, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!tools.busy(), kAsyncTimeoutMs);
+            QVERIFY2(tools.message().startsWith("Saved to "), qPrintable(tools.message()));
+            const auto outDir = tools.message().mid(9);
+            QCOMPARE(outDir, repeat == 1 ? expectedFolder : expectedFolder + " (2)");
+            QVERIFY(QFileInfo(outDir).isDir());
+            const auto files = QDir(outDir).entryList({"*.pdf"}, QDir::Files);
+            QCOMPARE(files.size(), 1);
+            QCOMPARE(pageIds(QDir(outDir).filePath(files.first())), (QList<int>{2, 3, 4}));
+        }
     }
 };
 

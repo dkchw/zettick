@@ -6,10 +6,8 @@ import org.kde.kirigami as Kirigami
 Controls.Pane {
     id: banner
     required property QtObject note
-    property QtObject additional
     property string legacyDraft
-    readonly property QtObject affected: note.status.length ? note
-        : additional && additional.status.length ? additional : null
+    readonly property QtObject affected: note.status.length ? note : null
     visible: !!affected || legacyDraft.length > 0
     function openComparison() {
         disk.text = affected.diskSource()

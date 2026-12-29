@@ -1,16 +1,16 @@
 #include "ApplicationLifecycle.h"
 #include "TrayController.h"
-#include "storage/Note.h"
+#include "storage/NoteRepository.h"
 
 #include <KWindowSystem>
 #include <QGuiApplication>
 #include <QPalette>
 #include <QWindow>
 
-ApplicationLifecycle::ApplicationLifecycle(Note &note, Note &additional, TrayController &tray,
+ApplicationLifecycle::ApplicationLifecycle(NoteRepository &notes, TrayController &tray,
                                            QString legacyDraft, QString closeAction,
                                            QString minimizeAction, QString clickAction)
-    : m_note(note), m_additional(additional), m_tray(tray), m_legacyDraft(std::move(legacyDraft))
+    : m_notes(notes), m_tray(tray), m_legacyDraft(std::move(legacyDraft))
     , m_closeAction(std::move(closeAction)), m_minimizeAction(std::move(minimizeAction))
     , m_clickAction(std::move(clickAction))
 {
@@ -115,15 +115,12 @@ void ApplicationLifecycle::openSettings(const QString &token)
 
 bool ApplicationLifecycle::flush()
 {
-    const bool noteSaved = m_note.flush();
-    const bool additionalSaved = m_additional.flush();
-    return noteSaved && additionalSaved;
+    return m_notes.flush();
 }
 
 bool ApplicationLifecycle::draftsPreserved() const
 {
-    return (!m_note.dirty() || m_note.hasRecoveryDraft())
-        && (!m_additional.dirty() || m_additional.hasRecoveryDraft());
+    return m_notes.hasRecoveryDraft();
 }
 
 void ApplicationLifecycle::hideToTray()

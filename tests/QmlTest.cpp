@@ -1,4 +1,5 @@
 #include "storage/Note.h"
+#include "storage/NoteRepository.h"
 #include "pdf/PdfTools.h"
 #include <QClipboard>
 #include <QDragEnterEvent>
@@ -21,14 +22,18 @@ class QuickTestSetup : public QObject
     Q_OBJECT
 
 public:
-    Q_INVOKABLE bool dropPdf(QQuickWindow *window, const QUrl &url) const
+    Q_INVOKABLE bool dropPdf(QQuickWindow *window, const QUrl &url,
+                             QQuickItem *target = nullptr, int action = Qt::CopyAction) const
     {
         QMimeData mime;
         mime.setUrls({url});
-        const QPoint point(window->width() / 2, window->height() / 2);
-        QDragEnterEvent enter(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        const QPointF point = target
+            ? target->mapToScene(QPointF(target->width() / 2, target->height() / 2))
+            : QPointF(window->width() / 2, window->height() / 2);
+        const auto dropAction = static_cast<Qt::DropAction>(action);
+        QDragEnterEvent enter(point.toPoint(), dropAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(window, &enter);
-        QDropEvent drop(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QDropEvent drop(point, dropAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(window, &drop);
         return drop.isAccepted();
     }
@@ -74,6 +79,7 @@ public slots:
             m_directory.filePath("history/checklist"));
         m_additional = std::make_unique<Note>(m_directory.filePath("additional.md"), m_directory.filePath("companion-draft.json"), 0,
             m_directory.filePath("history/companion"));
+        m_repo = std::make_unique<NoteRepository>(m_directory.filePath("repo"), m_directory.filePath("repo-state"), 0);
     }
 
     void qmlEngineAvailable(QQmlEngine *engine)
@@ -82,6 +88,7 @@ public slots:
         engine->rootContext()->setContextProperty("testPdfOutput", QUrl::fromLocalFile(m_directory.path()));
         engine->rootContext()->setContextProperty("fixture", m_note.get());
         engine->rootContext()->setContextProperty("fixtureAdditional", m_additional.get());
+        engine->rootContext()->setContextProperty("testRepository", m_repo.get());
         engine->rootContext()->setContextProperty("nativeEvidence", this);
     }
 
@@ -90,6 +97,7 @@ private:
     QTemporaryDir m_directory;
     std::unique_ptr<Note> m_note;
     std::unique_ptr<Note> m_additional;
+    std::unique_ptr<NoteRepository> m_repo;
 };
 
 QUICK_TEST_MAIN_WITH_SETUP(zettick, QuickTestSetup)

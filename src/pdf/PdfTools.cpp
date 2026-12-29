@@ -40,6 +40,7 @@ struct PdfOutlineNode {
 struct PdfSource {
     QTemporaryDir snapshot;
     QString name;
+    QString folder;
     int pages = 0;
     QList<PdfBookmark> bookmarks;
     QList<PdfOutlineNode> outline;
@@ -297,6 +298,7 @@ LoadResult loadPdf(const QString &path)
     if (!file.isFile() || !source->snapshot.isValid() || !QFile::copy(path, source->path()))
         return {{}, PdfTools::tr("Could not read the PDF into a private temporary file.")};
     source->name = file.fileName();
+    source->folder = file.absolutePath();
     QByteArray output;
     auto error = qpdf({"--show-npages", source->path()}, &output);
     if (!error.isEmpty())
@@ -448,6 +450,17 @@ QString exportRanges(const PdfSource &source, const QString &folder, const QList
 }
 
 QString PdfTools::fileName() const { return m_source ? m_source->name : QString(); }
+QUrl PdfTools::sourceFolder() const
+{
+    return m_source && !m_source->folder.isEmpty() ? QUrl::fromLocalFile(m_source->folder) : QUrl();
+}
+QString PdfTools::sectionFolderPath() const
+{
+    if (!m_source || m_source->folder.isEmpty())
+        return {};
+    const auto stem = filenamePart(QFileInfo(m_source->name).completeBaseName());
+    return QDir(m_source->folder).filePath(stem + QStringLiteral("-sections"));
+}
 int PdfTools::pages() const { return m_source ? m_source->pages : 0; }
 QStringList PdfTools::bookmarkLevels() const
 {
@@ -550,7 +563,8 @@ QVariantMap PdfTools::plan(int boundary, const QString &cuts, bool individual, i
     return {{"ranges", rows}, {"error", plan.error}};
 }
 
-void PdfTools::exportPdf(const QUrl &folder, int boundary, const QString &cuts, bool individual, const QList<int> &selection, int maxLevel)
+void PdfTools::exportPdf(const QUrl &folder, int boundary, const QString &cuts, bool individual,
+                         const QList<int> &selection, int maxLevel, bool alwaysCreateFolder)
 {
     if (m_busy || !m_source)
         return;
@@ -574,7 +588,7 @@ void PdfTools::exportPdf(const QUrl &folder, int boundary, const QString &cuts, 
     } else {
         ranges = plan.ranges;
     }
-    const bool singleFile = individual && ranges.size() == 1;
+    const bool singleFile = !alwaysCreateFolder && individual && ranges.size() == 1;
     m_busy = true;
     m_message = tr("Exporting PDF…");
     emit changed();

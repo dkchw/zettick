@@ -1,4 +1,5 @@
 #include "storage/Note.h"
+#include "storage/NoteRepository.h"
 
 #include <QFile>
 #include <QTemporaryDir>
@@ -271,6 +272,69 @@ private slots:
             QVERIFY(reloaded.saveSnapshot());
         }
         QCOMPARE(reloaded.history().size(), 50);
+    }
+
+    void repositoryLifecycle()
+    {
+        QTemporaryDir directory;
+        const auto lib = directory.filePath("lib");
+        const auto state = directory.filePath("state");
+        QVERIFY(QDir().mkpath(lib + "/notes"));
+        QFile initial(lib + "/notes/note.md");
+        QVERIFY(initial.open(QIODevice::WriteOnly));
+        initial.write("Original note\n");
+        initial.close();
+        QFile extra(lib + "/notes/additional.md");
+        QVERIFY(extra.open(QIODevice::WriteOnly));
+        extra.write("Existing second note\n");
+        extra.close();
+        QVERIFY(QFile::link(directory.filePath("outside.md"), lib + "/notes/link.md"));
+
+        NoteRepository repo(lib, state, 0);
+        QCOMPARE(repo.activeName(), QStringLiteral("note.md"));
+        QCOMPARE(repo.notes().size(), 2); // Symlink is excluded.
+        QCOMPARE(repo.activeNote()->source(), QStringLiteral("Original note\n"));
+
+        // Invalid names and collisions are rejected.
+        QVERIFY(repo.createNote("../escape").isEmpty());
+        QVERIFY(repo.createNote(".hidden").isEmpty());
+        QVERIFY(repo.createNote("sub/note").isEmpty());
+        QVERIFY(repo.createNote("note").isEmpty());
+        QVERIFY(!repo.openNote("link.md"));
+        QVERIFY(!repo.deleteNote("link.md"));
+
+        // Create default Untitled.md and custom-named note.
+        const auto firstCreated = repo.createNote();
+        QCOMPARE(firstCreated, QStringLiteral("Untitled.md"));
+        QCOMPARE(repo.activeName(), QStringLiteral("Untitled.md"));
+        repo.activeNote()->edit("Draft body\n");
+        QVERIFY(repo.activeNote()->flush());
+        QVERIFY(repo.activeNote()->saveSnapshot());
+        QCOMPARE(repo.activeNote()->history().size(), 1);
+
+        // Rename active note and verify history stays intact across rename.
+        QVERIFY(repo.renameNote("Untitled.md", "note").isEmpty()); // Collision refused.
+        const auto renamed = repo.renameNote("Untitled.md", "Study Plan");
+        QCOMPARE(renamed, QStringLiteral("Study Plan.md"));
+        QCOMPARE(repo.activeName(), QStringLiteral("Study Plan.md"));
+        QCOMPARE(repo.activeNote()->source(), QStringLiteral("Draft body\n"));
+        QCOMPARE(repo.activeNote()->history().size(), 1);
+        QVERIFY(!QFileInfo::exists(lib + "/notes/Untitled.md"));
+        QVERIFY(QFileInfo::exists(lib + "/notes/Study Plan.md"));
+
+        // Open existing additional.md intact.
+        QVERIFY(repo.openNote("additional.md"));
+        QCOMPARE(repo.activeNote()->source(), QStringLiteral("Existing second note\n"));
+
+        // Delete all notes and confirm no phantom file remains on disk.
+        QVERIFY(repo.deleteNote("Study Plan.md"));
+        QVERIFY(repo.deleteNote("note.md"));
+        QVERIFY(repo.deleteNote("additional.md"));
+        QCOMPARE(repo.notes().size(), 0);
+        QVERIFY(!QFileInfo::exists(lib + "/notes/note.md"));
+        QVERIFY(repo.activeNote()->source().isEmpty());
+        QVERIFY(repo.flush());
+        QVERIFY(!QFileInfo::exists(lib + "/notes/note.md"));
     }
 };
 QTEST_GUILESS_MAIN(NoteTest)

@@ -4,11 +4,14 @@ import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-Controls.ApplicationWindow {
-    id: window
+Item {
+    id: pane
+    objectName: "pdfPane"
     required property QtObject tools
+    property int currentTab: 1
     readonly property bool ready: !!tools && tools.pages > 0 && !tools.busy
     readonly property bool individual: scope.currentIndex === 0
+    readonly property bool useSourceFolder: outputMode.currentIndex === 0
     property url outputFolder: tools ? tools.desktop : ""
     property list<int> selectedSections: []
     readonly property int maxLevel: !individual && method.currentIndex === 2
@@ -17,33 +20,28 @@ Controls.ApplicationWindow {
     readonly property var splitPlan: {
         // The new PDF can have the same name and page count as the previous one.
         const document = revision
-        return tools && tabs.currentIndex === 1
+        return tools && currentTab === 1
             ? tools.plan(method.currentIndex, cuts.text, individual, maxLevel) : {ranges: [], error: ""}
     }
     readonly property string outline: {
         const document = revision
-        return tools && tabs.currentIndex === 0 ? tools.markdown(numbers.checked) : ""
+        return tools && currentTab === 0 ? tools.markdown(numbers.checked) : ""
     }
-    title: qsTr("PDF tools — Zettick")
-    visible: false
-    minimumWidth: 340
-    minimumHeight: 320
-    width: Math.min(640, Screen.desktopAvailableWidth || 640)
-    height: Math.min(650, Screen.desktopAvailableHeight || 650)
+    readonly property string targetPath: {
+        const document = revision
+        if (!tools)
+            return ""
+        if (useSourceFolder)
+            return tools.pages > 0 ? tools.sectionFolderPath() : qsTr("New folder next to original PDF")
+        return tools.folderPath(outputFolder)
+    }
 
-    function present(tabIndex) {
-        if (tabIndex !== undefined)
-            tabs.currentIndex = tabIndex
-        show()
-        raise()
-        requestActivate()
-    }
     Connections {
-        target: window.tools
+        target: pane.tools
         function onLoaded() {
             cuts.clear()
-            window.revision++
-            window.selectedSections = []
+            pane.revision++
+            pane.selectedSections = []
             level.currentIndex = 0
         }
     }
@@ -52,12 +50,12 @@ Controls.ApplicationWindow {
         id: filePicker
         title: qsTr("Open PDF")
         nameFilters: [qsTr("PDF documents (*.pdf *.PDF)"), qsTr("All files (*)")]
-        onAccepted: window.tools.load(selectedFile)
+        onAccepted: pane.tools.load(selectedFile)
     }
     Dialogs.FolderDialog {
         id: folderPicker
         title: qsTr("Choose export folder")
-        onAccepted: window.outputFolder = selectedFolder
+        onAccepted: pane.outputFolder = selectedFolder
     }
 
     ColumnLayout {
@@ -71,45 +69,38 @@ Controls.ApplicationWindow {
                 spacing: 0
                 Kirigami.Heading {
                     Layout.fillWidth: true
-                    level: 2
+                    level: 3
                     textFormat: Text.PlainText
-                    text: window.tools && window.tools.fileName || qsTr("Drop a PDF here")
+                    text: pane.tools && pane.tools.fileName || qsTr("Drop a PDF here")
                     elide: Text.ElideMiddle
                 }
                 Controls.Label {
-                    visible: !!window.tools && window.tools.pages > 0
-                    text: window.tools ? qsTr("Pages: %1").arg(window.tools.pages) : ""
+                    visible: !!pane.tools && pane.tools.pages > 0
+                    text: pane.tools ? qsTr("Pages: %1").arg(pane.tools.pages) : ""
                 }
             }
             Controls.Button {
                 objectName: "clearPdf"
                 text: qsTr("Clear")
                 icon.name: "edit-clear"
-                visible: !!window.tools && (window.tools.pages > 0 || window.tools.message.length > 0)
-                enabled: !!window.tools && !window.tools.busy
+                enabled: !!pane.tools && !pane.tools.busy
+                    && (pane.tools.pages > 0 || pane.tools.message.length > 0)
                 Accessible.name: qsTr("Clear PDF")
                 Controls.ToolTip.visible: hovered
                 Controls.ToolTip.text: qsTr("Clear current PDF and reset controls")
-                onClicked: window.tools.clear()
+                onClicked: pane.tools.clear()
             }
             Controls.Button {
                 text: qsTr("Open PDF…")
                 icon.name: "document-open"
-                enabled: !!window.tools && !window.tools.busy
+                enabled: !!pane.tools && !pane.tools.busy
                 onClicked: filePicker.open()
             }
-        }
-        Controls.TabBar {
-            id: tabs
-            objectName: "pdfTabs"
-            Layout.fillWidth: true
-            Controls.TabButton { text: qsTr("Outline") }
-            Controls.TabButton { text: qsTr("Split PDF") }
         }
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: tabs.currentIndex
+            currentIndex: pane.currentTab
             ColumnLayout {
                 RowLayout {
                     Layout.fillWidth: true
@@ -117,7 +108,7 @@ Controls.ApplicationWindow {
                         id: numbers
                         objectName: "outlineNumbers"
                         text: qsTr("Include page numbers")
-                        enabled: window.outline.length > 0
+                        enabled: pane.outline.length > 0
                     }
                     Item { Layout.fillWidth: true }
                     Controls.ToolButton {
@@ -128,8 +119,8 @@ Controls.ApplicationWindow {
                         display: Controls.AbstractButton.IconOnly
                         Controls.ToolTip.visible: hovered
                         Controls.ToolTip.text: text
-                        enabled: window.outline.length > 0
-                        onClicked: window.tools.copyOutline(numbers.checked)
+                        enabled: pane.outline.length > 0
+                        onClicked: pane.tools.copyOutline(numbers.checked)
                     }
                 }
                 Controls.ScrollView {
@@ -137,13 +128,13 @@ Controls.ApplicationWindow {
                     Layout.fillWidth: true
                     Controls.TextArea {
                         objectName: "outlineMarkdown"
-                        text: window.outline
+                        text: pane.outline
                         readOnly: true
                         textFormat: TextEdit.PlainText
                         wrapMode: TextEdit.Wrap
                         selectByMouse: true
                         Accessible.name: qsTr("Markdown outline")
-                        placeholderText: window.ready ? qsTr("This PDF has no bookmarks.")
+                        placeholderText: pane.ready ? qsTr("This PDF has no bookmarks.")
                             : qsTr("Open or drop a PDF to see its bookmarks as Markdown.")
                     }
                 }
@@ -155,7 +146,7 @@ Controls.ApplicationWindow {
                 ColumnLayout {
                     width: splitScroll.availableWidth
                     spacing: Kirigami.Units.smallSpacing
-                    enabled: window.ready
+                    enabled: pane.ready
                     Controls.Label { text: qsTr("Export mode") }
                     Controls.ComboBox {
                         id: scope
@@ -170,7 +161,7 @@ Controls.ApplicationWindow {
                         objectName: "pdfMethod"
                         Layout.fillWidth: true
                         Accessible.name: qsTr("Cut method")
-                        onCurrentIndexChanged: window.selectedSections = []
+                        onCurrentIndexChanged: pane.selectedSections = []
                         currentIndex: 2
                         model: [qsTr("Last page of the first file"), qsTr("First page of the second file"), qsTr("PDF bookmarks")]
                     }
@@ -183,9 +174,9 @@ Controls.ApplicationWindow {
                         id: level
                         objectName: "pdfLevel"
                         Layout.fillWidth: true
-                        visible: !window.individual && method.currentIndex === 2 && count > 1
+                        visible: !pane.individual && method.currentIndex === 2 && count > 1
                         Accessible.name: qsTr("Split at bookmark level")
-                        model: window.tools ? window.tools.bookmarkLevels : []
+                        model: pane.tools ? pane.tools.bookmarkLevels : []
                     }
                     Controls.Label { visible: cuts.visible; text: qsTr("Cut pages") }
                     Controls.TextField {
@@ -195,12 +186,12 @@ Controls.ApplicationWindow {
                         visible: method.currentIndex !== 2
                         Accessible.name: qsTr("Cut pages, separated by commas")
                         placeholderText: qsTr("e.g. 5, 12")
-                        onTextChanged: window.selectedSections = []
+                        onTextChanged: pane.selectedSections = []
                     }
                     Controls.Label {
                         Layout.fillWidth: true
-                        visible: window.splitPlan.error.length > 0
-                        text: window.splitPlan.error
+                        visible: pane.splitPlan.error.length > 0
+                        text: pane.splitPlan.error
                         wrapMode: Text.Wrap
                     }
                     Controls.Label {
@@ -217,8 +208,8 @@ Controls.ApplicationWindow {
                             id: list
                             objectName: "pdfRanges"
                             clip: true
-                            model: window.splitPlan.ranges
-                            delegate: window.individual ? checkableRange : previewRange
+                            model: pane.splitPlan.ranges
+                            delegate: pane.individual ? checkableRange : previewRange
                             Component {
                                 id: checkableRange
                                 Controls.CheckDelegate {
@@ -227,10 +218,10 @@ Controls.ApplicationWindow {
                                     width: ListView.view.width
                                     text: modelData.label
                                     Accessible.name: text
-                                    checked: window.selectedSections.includes(index)
+                                    checked: pane.selectedSections.includes(index)
                                     onToggled: {
-                                        const selection = window.selectedSections
-                                        window.selectedSections = checked ? selection.concat(index)
+                                        const selection = pane.selectedSections
+                                        pane.selectedSections = checked ? selection.concat(index)
                                             : selection.filter(i => i !== index)
                                     }
                                 }
@@ -248,19 +239,29 @@ Controls.ApplicationWindow {
                             }
                         }
                     }
-                    Controls.Label { text: qsTr("Output folder"); Layout.topMargin: Kirigami.Units.smallSpacing }
+                    Controls.Label { text: qsTr("Output location"); Layout.topMargin: Kirigami.Units.smallSpacing }
+                    Controls.ComboBox {
+                        id: outputMode
+                        objectName: "pdfOutputMode"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Output location")
+                        model: [qsTr("New folder next to original PDF"), qsTr("Choose folder…")]
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         Controls.Label {
+                            objectName: "pdfOutputPath"
                             Layout.fillWidth: true
-                            text: window.tools ? window.tools.folderPath(window.outputFolder) : ""
+                            text: pane.targetPath
                             textFormat: Text.PlainText
                             elide: Text.ElideMiddle
                         }
                         Controls.Button {
+                            objectName: "changePdfFolder"
+                            visible: !pane.useSourceFolder
                             text: qsTr("Change…")
                             onClicked: {
-                                folderPicker.currentFolder = window.outputFolder
+                                folderPicker.currentFolder = pane.outputFolder
                                 folderPicker.open()
                             }
                         }
@@ -269,15 +270,17 @@ Controls.ApplicationWindow {
                         objectName: "exportPdf"
                         Layout.alignment: Qt.AlignRight
                         Layout.topMargin: Kirigami.Units.smallSpacing
-                        text: !window.individual ? qsTr("Export all sections")
-                            : window.selectedSections.length === 1 ? qsTr("Export section")
-                            : window.selectedSections.length > 1 ? qsTr("Export %1 sections").arg(window.selectedSections.length)
+                        text: !pane.individual ? qsTr("Export all sections")
+                            : pane.selectedSections.length === 1 ? qsTr("Export section")
+                            : pane.selectedSections.length > 1 ? qsTr("Export %1 sections").arg(pane.selectedSections.length)
                             : qsTr("Export selected sections")
                         icon.name: "document-save"
-                        enabled: window.ready && window.splitPlan.ranges.length > 0
-                            && (!window.individual || window.selectedSections.length > 0)
-                        onClicked: window.tools.exportPdf(window.outputFolder, method.currentIndex,
-                            cuts.text, window.individual, window.selectedSections, window.maxLevel)
+                        enabled: pane.ready && pane.splitPlan.ranges.length > 0
+                            && (!pane.individual || pane.selectedSections.length > 0)
+                        onClicked: pane.tools.exportPdf(
+                            pane.useSourceFolder ? pane.tools.sourceFolder : pane.outputFolder,
+                            method.currentIndex, cuts.text, pane.individual, pane.selectedSections,
+                            pane.maxLevel, pane.useSourceFolder)
                     }
                 }
             }
@@ -285,15 +288,9 @@ Controls.ApplicationWindow {
         Controls.Label {
             Layout.fillWidth: true
             visible: text.length > 0
-            text: window.tools ? window.tools.message : ""
+            text: pane.tools ? pane.tools.message : ""
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
         }
-    }
-
-    PdfDropArea {
-        anchors.fill: parent
-        enabled: !!window.tools && !window.tools.busy
-        onPdfDropped: function(url) { window.tools.load(url) }
     }
 }
