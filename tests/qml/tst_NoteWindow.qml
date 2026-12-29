@@ -108,7 +108,8 @@ TestCase {
     }
 
     function test_modes() {
-        const modes = findChild(window, "noteModes")
+        const selector = findChild(window, "modeSelector")
+        const menu = findChild(selector, "modeChoices")
         const live = findChild(window, "livePane")
         const editor = findChild(window, "markdownEditor")
         const preview = findChild(window, "markdownPreview")
@@ -117,13 +118,17 @@ TestCase {
         verify(!preview.visible)
         verify(!editor.visible)
         window.width = 900
-        tryCompare(modes, "visible", true)
-        waitForRendering(modes)
-        mouseClick(modes.itemAt(1))
+        tryCompare(selector, "visible", true)
+        waitForRendering(selector)
+        selector.click()
+        tryCompare(menu, "opened", true)
+        mouseClick(menu.itemAt(1))
         tryCompare(window, "mode", 1)
         verify(preview.visible)
         verify(!editor.visible)
-        mouseClick(modes.itemAt(2))
+        selector.click()
+        tryCompare(menu, "opened", true)
+        mouseClick(menu.itemAt(2))
         tryCompare(window, "mode", 2)
         verify(editor.visible)
         verify(!preview.visible)
@@ -139,7 +144,7 @@ TestCase {
         window.height = 180
         window.requestActivate()
         tryCompare(window, "active", true)
-        const button = findChild(window, "compactModes")
+        const button = findChild(window, "modeSelector")
         tryCompare(button, "visible", true)
         tryCompare(window, "height", 180)
         const menu = findChild(button, "modeChoices")
@@ -165,25 +170,24 @@ TestCase {
     }
 
     function test_toolbarSizing() {
-        const tabs = findChild(window, "noteModes")
+        const selector = findChild(window, "modeSelector")
         const historyBtn = findChild(window, "historyButton")
-        let previousWidth = 0
-        for (const width of [360, 600, 900]) {
+        const pdfBtn = findChild(window, "pdfToolsButton")
+        const overflowBtn = findChild(window, "overflowButton")
+        const settingsBtn = findChild(window, "settingsButton")
+        verify(findChild(window, "noteModes") === null)
+        for (const width of [240, 360, 600, 900]) {
             window.width = width
             tryCompare(window.header, "width", width)
-            tryCompare(tabs, "visible", true)
-            tryVerify(() => tabs.itemAt(0).width > previousWidth)
-            const first = tabs.itemAt(0)
-            for (let i = 1; i < tabs.count; ++i)
-                fuzzyCompare(tabs.itemAt(i).width, first.width, 1)
-            verify(first.width >= 52)
-            verify(first.height >= 32)
-            verify(historyBtn.visible && historyBtn.enabled)
-            previousWidth = first.width
+            tryVerify(() => selector.visible && historyBtn.visible && pdfBtn.visible && overflowBtn.visible)
+            verify(historyBtn.enabled)
+            verify(settingsBtn.visible && settingsBtn.enabled)
+            verify(selector.height >= 28)
+            verify(selector.x >= historyBtn.x + historyBtn.width - 1)
+            verify(pdfBtn.x >= selector.x + selector.width - 1)
+            verify(overflowBtn.x >= pdfBtn.x + pdfBtn.width - 1)
         }
         window.width = 240
-        tryCompare(tabs, "visible", false)
-        verify(historyBtn.visible && historyBtn.enabled)
         waitForRendering(historyBtn)
         mouseClick(historyBtn)
         const historyDialog = findChild(window, "historyDialog")

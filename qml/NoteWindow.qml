@@ -65,7 +65,7 @@ Controls.ApplicationWindow {
         onSelectMode: index => root.selectMode(index)
         onOpenHistory: root.openHistory()
         hasPdfTools: !!root.pdfTools
-        onOpenPdfTools: pdfWindow.present()
+        onOpenPdfTools: pdfWindow.present(1)
         onOpenAbout: aboutDialog.openAbout()
         onOpenSettings: root.openSettings()
         onCopySource: root.activeNote.copySource()

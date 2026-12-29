@@ -19,12 +19,6 @@ Controls.ToolBar {
     signal copySelection()
     signal copyUnfinished()
     readonly property var modes: [qsTr("Auto"), qsTr("Read"), qsTr("Edit")]
-    FontMetrics { id: metrics; font: bar.font }
-    readonly property real minimumTabWidth: Math.ceil(Math.max(...modes.map(label => metrics.advanceWidth(label))))
-        + 2 * Kirigami.Units.largeSpacing
-    readonly property bool wide: availableWidth >= 3 * minimumTabWidth + settingsButton.implicitWidth
-        + historyButton.implicitWidth + overflowButton.implicitWidth + copyButton.implicitWidth
-        + 2 * Kirigami.Units.smallSpacing
     readonly property real modeHeight: Math.max(Kirigami.Units.gridUnit * 2,
         Math.min(availableWidth * 0.10, Kirigami.Units.gridUnit * 2.5))
     implicitHeight: Math.max(modeHeight, commands.implicitHeight)
@@ -58,34 +52,10 @@ Controls.ToolBar {
             text: qsTr("Note history")
             onClicked: bar.openHistory()
         }
-        Item { visible: !bar.wide; Layout.fillWidth: true }
-        Controls.TabBar {
-            id: modeTabs
-            objectName: "noteModes"
-            visible: bar.wide
-            Layout.fillWidth: true
-            implicitWidth: bar.modes.length * bar.minimumTabWidth
-            Layout.minimumWidth: implicitWidth
-            Layout.leftMargin: Kirigami.Units.smallSpacing
-            Layout.rightMargin: Kirigami.Units.smallSpacing
-            currentIndex: bar.mode
-            Accessible.name: qsTr("Document mode")
-            Repeater {
-                model: bar.modes
-                Controls.TabButton {
-                    required property int index
-                    required property string modelData
-                    text: modelData
-                    width: (modeTabs.availableWidth - (bar.modes.length - 1) * modeTabs.spacing) / bar.modes.length
-                    height: Math.max(implicitHeight, bar.modeHeight)
-                    onClicked: bar.selectMode(index)
-                }
-            }
-        }
+        Item { Layout.fillWidth: true }
         Controls.ToolButton {
             id: modeButton
-            objectName: "compactModes"
-            visible: !bar.wide
+            objectName: "modeSelector"
             text: bar.modes[bar.mode]
             icon.name: "arrow-down"
             icon.width: Kirigami.Units.iconSizes.small
@@ -93,6 +63,8 @@ Controls.ToolBar {
             LayoutMirroring.enabled: true
             display: Controls.AbstractButton.TextBesideIcon
             Accessible.name: qsTr("Document mode, %1").arg(text)
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.text: qsTr("Switch document mode")
             onClicked: modeMenu.open()
             Controls.Menu {
                 id: modeMenu
@@ -111,7 +83,15 @@ Controls.ToolBar {
                 }
             }
         }
-        Item { visible: !bar.wide; Layout.fillWidth: true }
+        Item { Layout.fillWidth: true }
+        Command {
+            id: pdfToolsButton
+            objectName: "pdfToolsButton"
+            icon.name: "application-pdf"
+            text: qsTr("Split PDF")
+            enabled: bar.hasPdfTools
+            onClicked: bar.openPdfTools()
+        }
         Command {
             id: overflowButton
             objectName: "overflowButton"
@@ -122,7 +102,6 @@ Controls.ToolBar {
                 id: overflow
                 objectName: "overflowMenu"
                 y: parent.height
-                Controls.MenuItem { objectName: "pdfToolsAction"; text: qsTr("PDF tools…"); enabled: bar.hasPdfTools; onTriggered: bar.openPdfTools() }
                 Controls.MenuItem { objectName: "aboutAction"; text: qsTr("About Zettick…"); onTriggered: bar.openAbout() }
             }
         }

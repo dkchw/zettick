@@ -31,7 +31,9 @@ Controls.ApplicationWindow {
     width: Math.min(640, Screen.desktopAvailableWidth || 640)
     height: Math.min(650, Screen.desktopAvailableHeight || 650)
 
-    function present() {
+    function present(tabIndex) {
+        if (tabIndex !== undefined)
+            tabs.currentIndex = tabIndex
         show()
         raise()
         requestActivate()
