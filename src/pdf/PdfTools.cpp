@@ -15,6 +15,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <fcntl.h>
 #include <map>
@@ -27,11 +28,21 @@ struct PdfBookmark {
     int sectionPage;
 };
 
+struct PdfOutlineNode {
+    QString title;
+    int page = 0;
+    int sectionPage = 0;
+    bool open = true;
+    QJsonArray dest;
+    QList<PdfOutlineNode> children;
+};
+
 struct PdfSource {
     QTemporaryDir snapshot;
     QString name;
     int pages = 0;
     QList<PdfBookmark> bookmarks;
+    QList<PdfOutlineNode> outline;
     QStringList levelExamples;
     QString path() const { return snapshot.filePath("source.pdf"); }
 };
@@ -69,25 +80,214 @@ QString qpdf(const QStringList &arguments, QByteArray *output = nullptr)
     return {};
 }
 
-int readBookmarks(const QJsonArray &items, int depth, PdfSource &source)
+int readBookmarks(const QJsonArray &items, int depth, PdfSource &source, QList<PdfOutlineNode> &tree)
 {
     int firstPage = 0;
     for (const auto &value : items) {
         const auto item = value.toObject();
-        auto title = item.value("title").toString().simplified();
+        const auto rawTitle = item.value("title").toString();
+        const auto title = rawTitle.simplified();
         const int page = item.value("destpageposfrom1").toInt();
         const int localPage = page > 0 && page <= source.pages ? page : 0;
         const auto index = source.bookmarks.size();
         source.bookmarks.append({title.isEmpty() ? PdfTools::tr("Untitled bookmark") : title,
                                  localPage, depth, localPage});
-        const int childPage = readBookmarks(item.value("kids").toArray(), depth + 1, source);
+        PdfOutlineNode node;
+        node.title = rawTitle;
+        node.page = localPage;
+        node.open = item.value("open").toBool(true);
+        node.dest = item.value("dest").toArray();
+        const int childPage = readBookmarks(item.value("kids").toArray(), depth + 1, source, node.children);
         // Some PDFs use a destination-less bookmark as the heading for a chapter.
         const int sectionPage = localPage ? localPage : childPage;
         source.bookmarks[index].sectionPage = sectionPage;
+        node.sectionPage = sectionPage;
+        tree.append(std::move(node));
         if (sectionPage && (!firstPage || sectionPage < firstPage))
             firstPage = sectionPage;
     }
     return firstPage;
+}
+
+struct FilteredBookmark {
+    QString title;
+    int page = 0;
+    bool open = true;
+    QJsonArray dest;
+    QList<FilteredBookmark> children;
+};
+
+QList<FilteredBookmark> filterOutline(const QList<PdfOutlineNode> &nodes, int first, int last)
+{
+    QList<FilteredBookmark> result;
+    for (const auto &node : nodes) {
+        auto children = filterOutline(node.children, first, last);
+        const bool pageInRange = node.page >= first && node.page <= last;
+        const bool unlinkedStartInRange = node.page == 0 && node.sectionPage >= first
+            && node.sectionPage <= last && !children.isEmpty();
+        if (pageInRange || unlinkedStartInRange) {
+            FilteredBookmark kept;
+            kept.title = node.title;
+            kept.page = pageInRange ? node.page - first + 1 : 0;
+            kept.open = node.open;
+            if (pageInRange)
+                kept.dest = node.dest;
+            kept.children = std::move(children);
+            result.append(std::move(kept));
+        } else {
+            // Drop out-of-range ancestors so in-range descendants stay accessible without dead links.
+            for (auto &child : children)
+                result.append(std::move(child));
+        }
+    }
+    return result;
+}
+
+QJsonArray remapDest(const QJsonArray &original, const QString &pageRef)
+{
+    if (original.size() >= 2 && original.at(1).isString()) {
+        const auto mode = original.at(1).toString();
+        int expectedParams = -1;
+        if (mode == "/Fit" || mode == "/FitB")
+            expectedParams = 0;
+        else if (mode == "/FitH" || mode == "/FitV" || mode == "/FitBH" || mode == "/FitBV")
+            expectedParams = 1;
+        else if (mode == "/XYZ")
+            expectedParams = 3;
+        else if (mode == "/FitR")
+            expectedParams = 4;
+        if (expectedParams >= 0 && original.size() == expectedParams + 2) {
+            QJsonArray dest;
+            dest.append(pageRef);
+            dest.append(mode);
+            bool valid = true;
+            for (int i = 2; i < original.size(); ++i) {
+                const auto value = original.at(i);
+                const bool ok = (value.isDouble() && std::isfinite(value.toDouble()))
+                    || (value.isNull() && mode != "/FitR");
+                if (!ok) {
+                    valid = false;
+                    break;
+                }
+                dest.append(value);
+            }
+            if (valid)
+                return dest;
+        }
+    }
+    return {pageRef, QStringLiteral("/Fit")};
+}
+
+int visibleOutlineCount(const QList<FilteredBookmark> &nodes)
+{
+    int count = 0;
+    for (const auto &node : nodes) {
+        ++count;
+        if (node.open && !node.children.isEmpty())
+            count += visibleOutlineCount(node.children);
+    }
+    return count;
+}
+
+void writeOutlineLevel(const QList<FilteredBookmark> &nodes, const QString &parentRef,
+                       const QStringList &pageObjects, qint64 &nextId, QJsonObject &objects,
+                       QString &firstRef, QString &lastRef)
+{
+    QStringList refs;
+    refs.reserve(nodes.size());
+    for (qsizetype i = 0; i < nodes.size(); ++i)
+        refs.append(QStringLiteral("%1 0 R").arg(nextId++));
+    firstRef = refs.first();
+    lastRef = refs.last();
+    for (qsizetype i = 0; i < nodes.size(); ++i) {
+        const auto &node = nodes[i];
+        QJsonObject dict;
+        dict.insert(QStringLiteral("/Title"), QStringLiteral("u:") + node.title);
+        dict.insert(QStringLiteral("/Parent"), parentRef);
+        if (i > 0)
+            dict.insert(QStringLiteral("/Prev"), refs[i - 1]);
+        if (i + 1 < nodes.size())
+            dict.insert(QStringLiteral("/Next"), refs[i + 1]);
+        if (node.page > 0 && node.page <= pageObjects.size())
+            dict.insert(QStringLiteral("/Dest"), remapDest(node.dest, pageObjects[node.page - 1]));
+        if (!node.children.isEmpty()) {
+            QString childFirst;
+            QString childLast;
+            writeOutlineLevel(node.children, refs[i], pageObjects, nextId, objects, childFirst, childLast);
+            dict.insert(QStringLiteral("/First"), childFirst);
+            dict.insert(QStringLiteral("/Last"), childLast);
+            const int descCount = visibleOutlineCount(node.children);
+            dict.insert(QStringLiteral("/Count"), node.open ? descCount : -descCount);
+        }
+        objects.insert(QStringLiteral("obj:") + refs[i], QJsonObject{{QStringLiteral("value"), dict}});
+    }
+}
+
+QString applyBookmarks(const QString &rawPdf, const QString &outputPdf,
+                       const QList<FilteredBookmark> &bookmarks, int expectedPages, QTemporaryDir &work)
+{
+    QByteArray output;
+    auto error = qpdf({"--json", "--json-key=pages", "--json-key=qpdf", "--json-object=trailer", rawPdf}, &output);
+    if (!error.isEmpty())
+        return error;
+    const auto info = QJsonDocument::fromJson(output).object();
+    const auto pages = info.value("pages").toArray();
+    const auto qpdfArray = info.value("qpdf").toArray();
+    if (pages.size() != expectedPages || qpdfArray.size() < 2)
+        return PdfTools::tr("Could not read the exported PDF structure.");
+    QStringList pageObjects;
+    pageObjects.reserve(pages.size());
+    for (const auto &page : pages) {
+        const auto ref = page.toObject().value("object").toString();
+        if (ref.isEmpty())
+            return PdfTools::tr("Could not read the exported PDF page references.");
+        pageObjects.append(ref);
+    }
+    const qint64 maxId = qpdfArray.at(0).toObject().value("maxobjectid").toInteger();
+    const auto rootRef = qpdfArray.at(1).toObject().value("trailer").toObject()
+        .value("value").toObject().value("/Root").toString();
+    if (maxId < 1 || rootRef.isEmpty())
+        return PdfTools::tr("Could not read the exported PDF catalog.");
+
+    error = qpdf({"--json", "--json-key=qpdf", "--json-object=" + rootRef, rawPdf}, &output);
+    if (!error.isEmpty())
+        return error;
+    const auto rootArray = QJsonDocument::fromJson(output).object().value("qpdf").toArray();
+    if (rootArray.size() < 2)
+        return PdfTools::tr("Could not read the exported PDF catalog.");
+    auto rootDict = rootArray.at(1).toObject().value("obj:" + rootRef).toObject().value("value").toObject();
+    if (rootDict.isEmpty())
+        return PdfTools::tr("Could not read the exported PDF catalog.");
+
+    qint64 nextId = maxId + 1;
+    const auto outlinesRef = QStringLiteral("%1 0 R").arg(nextId++);
+    QJsonObject updateObjects;
+    QString firstRef;
+    QString lastRef;
+    writeOutlineLevel(bookmarks, outlinesRef, pageObjects, nextId, updateObjects, firstRef, lastRef);
+    updateObjects.insert(QStringLiteral("obj:") + outlinesRef, QJsonObject{{QStringLiteral("value"), QJsonObject{
+        {QStringLiteral("/Type"), QStringLiteral("/Outlines")},
+        {QStringLiteral("/First"), firstRef},
+        {QStringLiteral("/Last"), lastRef},
+        {QStringLiteral("/Count"), visibleOutlineCount(bookmarks)},
+    }}});
+    rootDict.insert(QStringLiteral("/Outlines"), outlinesRef);
+    updateObjects.insert(QStringLiteral("obj:") + rootRef, QJsonObject{{QStringLiteral("value"), rootDict}});
+
+    const QJsonObject update{
+        {QStringLiteral("qpdf"), QJsonArray{
+            QJsonObject{{QStringLiteral("jsonversion"), 2}},
+            updateObjects,
+        }},
+    };
+    const auto jsonData = QJsonDocument(update).toJson(QJsonDocument::Compact);
+    const auto jsonPath = work.filePath("bookmarks.json");
+    QFile jsonFile(jsonPath);
+    if (!jsonFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || jsonFile.write(jsonData) != jsonData.size() || !jsonFile.flush())
+        return PdfTools::tr("Could not write temporary bookmark data.");
+    jsonFile.close();
+    return qpdf({rawPdf, QStringLiteral("--update-from-json=") + jsonPath, outputPdf});
 }
 
 LoadResult loadPdf(const QString &path)
@@ -110,7 +310,7 @@ LoadResult loadPdf(const QString &path)
     const auto outlines = QJsonDocument::fromJson(output).object().value("outlines");
     if (!outlines.isArray())
         return {{}, PdfTools::tr("Could not read the bookmark tree.")};
-    readBookmarks(outlines.toArray(), 0, *source);
+    readBookmarks(outlines.toArray(), 0, *source, source->outline);
     for (const auto &mark : source->bookmarks) {
         if (mark.sectionPage && mark.depth == source->levelExamples.size())
             source->levelExamples.append(mark.title);
@@ -212,8 +412,22 @@ QString exportRanges(const PdfSource &source, const QString &folder, const QList
         file = baseName + ".pdf";
         for (int i = 2; QFileInfo::exists(staging.filePath(file)); ++i)
             file = QString("%1 (%2).pdf").arg(baseName).arg(i);
-        const auto error = qpdf({"--empty", "--pages", source.path(),
-            QString("%1-%2").arg(range.first).arg(range.last), "--", staging.filePath(file)});
+        const auto bookmarks = filterOutline(source.outline, range.first, range.last);
+        const auto destination = staging.filePath(file);
+        QString error;
+        if (bookmarks.isEmpty()) {
+            error = qpdf({"--empty", "--pages", source.path(),
+                QString("%1-%2").arg(range.first).arg(range.last), "--", destination});
+        } else {
+            QTemporaryDir work;
+            if (!work.isValid())
+                return PdfTools::tr("Could not create temporary files for bookmark export.");
+            const auto rawPdf = work.filePath("raw.pdf");
+            error = qpdf({"--empty", "--pages", source.path(),
+                QString("%1-%2").arg(range.first).arg(range.last), "--", rawPdf});
+            if (error.isEmpty())
+                error = applyBookmarks(rawPdf, destination, bookmarks, range.last - range.first + 1, work);
+        }
         if (!error.isEmpty())
             return PdfTools::tr("Export failed. %1").arg(error);
     }

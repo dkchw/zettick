@@ -30,7 +30,7 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setApplicationName("zettick");
     app.setApplicationDisplayName("Zettick");
-    app.setApplicationVersion("0.2.0");
+    app.setApplicationVersion("0.2.1");
     app.setDesktopFileName("org.zettick.Zettick");
     app.setWindowIcon(QIcon::fromTheme(app.desktopFileName(), QIcon(":/icons/org.zettick.Zettick.png")));
     app.setQuitOnLastWindowClosed(false);

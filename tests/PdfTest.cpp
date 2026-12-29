@@ -27,6 +27,34 @@ QList<int> pageIds(const QString &pdf)
     }
     return ids;
 }
+
+bool checkPdf(const QString &pdf)
+{
+    QProcess process;
+    process.start(QStringLiteral(ZETTICK_QPDF), {"--check", pdf});
+    return process.waitForFinished() && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+}
+
+QJsonObject pdfJson(const QString &pdf, const QStringList &extraArgs)
+{
+    QProcess process;
+    QStringList args{"--json"};
+    args += extraArgs;
+    args.append(pdf);
+    process.start(QStringLiteral(ZETTICK_QPDF), args);
+    if (!process.waitForFinished() || process.exitCode() != 0)
+        return {};
+    return QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+}
+
+QString outlineMarkdown(const QString &pdf)
+{
+    PdfTools tools;
+    tools.load(QUrl::fromLocalFile(pdf));
+    if (!QTest::qWaitFor([&] { return !tools.busy(); }))
+        return QStringLiteral("<timeout>");
+    return tools.markdown(true);
+}
 }
 
 class PdfTest : public QObject {
@@ -57,19 +85,52 @@ private slots:
         QTest::addColumn<int>("level");
         QTest::addColumn<QList<int>>("selection");
         QTest::addColumn<QList<QList<int>>>("expected");
+        QTest::addColumn<QStringList>("expectedOutlines");
         QTest::newRow("chapter-level") << int(PdfTools::Bookmark) << false << 1 << QList<int>{}
-            << QList<QList<int>>{{1},{2,3,4,5,6},{7,8}};
+            << QList<QList<int>>{{1},{2,3,4,5,6},{7,8}}
+            << QStringList{
+                "",
+                "- Chapter 1\n    - Methods (p. 1)\n        - Detail/A (p. 2)\n        - Detail:A (p. 2)\n    - Results (p. 4)",
+                "- Chapter 2 (p. 1)",
+            };
         QTest::newRow("section-level") << int(PdfTools::Bookmark) << false << 2 << QList<int>{}
-            << QList<QList<int>>{{1},{2,3,4},{5,6},{7,8}};
+            << QList<QList<int>>{{1},{2,3,4},{5,6},{7,8}}
+            << QStringList{
+                "",
+                "- Chapter 1\n    - Methods (p. 1)\n        - Detail/A (p. 2)\n        - Detail:A (p. 2)",
+                "- Results (p. 1)",
+                "- Chapter 2 (p. 1)",
+            };
         QTest::newRow("all-levels") << int(PdfTools::Bookmark) << false << 0 << QList<int>{}
-            << QList<QList<int>>{{1},{2},{3,4},{5,6},{7,8}};
+            << QList<QList<int>>{{1},{2},{3,4},{5,6},{7,8}}
+            << QStringList{
+                "",
+                "- Chapter 1\n    - Methods (p. 1)",
+                "- Detail/A (p. 1)\n- Detail:A (p. 1)",
+                "- Results (p. 1)",
+                "- Chapter 2 (p. 1)",
+            };
         // Two aliases yield identical page ranges and sanitized filenames.
         QTest::newRow("parent-and-both-aliases") << int(PdfTools::Bookmark) << true << 0 << QList<int>{4,1,2,3,4}
-            << QList<QList<int>>{{2,3,4,5,6},{2,3,4},{3,4},{3,4}};
+            << QList<QList<int>>{{2,3,4,5,6},{2,3,4},{3,4},{3,4}}
+            << QStringList{
+                "- Chapter 1\n    - Methods (p. 1)\n        - Detail/A (p. 2)\n        - Detail:A (p. 2)\n    - Results (p. 4)",
+                "- Chapter 1\n    - Methods (p. 1)\n        - Detail/A (p. 2)\n        - Detail:A (p. 2)",
+                "- Detail/A (p. 1)\n- Detail:A (p. 1)",
+                "- Detail/A (p. 1)\n- Detail:A (p. 1)",
+            };
         QTest::newRow("last-page-selection") << int(PdfTools::LastPage) << true << 0 << QList<int>{2,0}
-            << QList<QList<int>>{{1,2,3},{6,7,8}};
+            << QList<QList<int>>{{1,2,3},{6,7,8}}
+            << QStringList{
+                "- Chapter 1\n    - Methods (p. 2)\n        - Detail/A (p. 3)\n        - Detail:A (p. 3)",
+                "- Chapter 2 (p. 2)",
+            };
         QTest::newRow("first-page-selection") << int(PdfTools::FirstPage) << true << 0 << QList<int>{2,0}
-            << QList<QList<int>>{{1,2},{5,6,7,8}};
+            << QList<QList<int>>{{1,2},{5,6,7,8}}
+            << QStringList{
+                "- Chapter 1\n    - Methods (p. 2)",
+                "- Results (p. 1)\n- Chapter 2 (p. 3)",
+            };
     }
 
     void multipleSectionsAndLevels()
@@ -79,6 +140,7 @@ private slots:
         QFETCH(int, level);
         QFETCH(QList<int>, selection);
         QFETCH(QList<QList<int>>, expected);
+        QFETCH(QStringList, expectedOutlines);
         PdfTools tools;
         tools.load(QUrl::fromLocalFile(QFileInfo(PDF_FIXTURE).dir().filePath("chapters.pdf")));
         QTRY_VERIFY(!tools.busy());
@@ -108,15 +170,22 @@ private slots:
         const QDir batch(tools.message().mid(9));
         const auto files = batch.entryList({"*.pdf"}, QDir::Files, QDir::Name);
         QCOMPARE(files.size(), expected.size());
-        QList<QList<int>> written;
-        for (const auto &file : files)
-            written.append(pageIds(batch.filePath(file)));
+        QCOMPARE(batch.entryList(QDir::Files | QDir::Hidden).size(), files.size());
+        QList<QPair<QList<int>, QString>> expectedPairs;
+        QList<QPair<QList<int>, QString>> writtenPairs;
+        for (int i = 0; i < expected.size(); ++i)
+            expectedPairs.append({expected[i], expectedOutlines[i]});
+        for (const auto &file : files) {
+            const auto filePath = batch.filePath(file);
+            QVERIFY2(checkPdf(filePath), qPrintable(filePath));
+            writtenPairs.append({pageIds(filePath), outlineMarkdown(filePath)});
+        }
         if (individual) {
             // A child and parent may share a starting page and sort differently by filename.
-            std::sort(expected.begin(), expected.end());
-            std::sort(written.begin(), written.end());
+            std::sort(expectedPairs.begin(), expectedPairs.end());
+            std::sort(writtenPairs.begin(), writtenPairs.end());
         }
-        QCOMPARE(written, expected);
+        QCOMPARE(writtenPairs, expectedPairs);
     }
 
     void invalidSelectionsWriteNothing()
@@ -141,15 +210,23 @@ private slots:
         QTest::addColumn<bool>("individual");
         QTest::addColumn<int>("method");
         QTest::addColumn<QList<QList<int>>>("expected");
-        for (bool individual : {true, false}) {
-            const QByteArray prefix = individual ? "individual-" : "entire-";
-            QTest::newRow(prefix + "last") << individual << int(PdfTools::LastPage)
-                << (individual ? QList<QList<int>>{{4,5}} : QList<QList<int>>{{1,2,3},{4,5},{6,7,8}});
-            QTest::newRow(prefix + "first") << individual << int(PdfTools::FirstPage)
-                << (individual ? QList<QList<int>>{{3,4}} : QList<QList<int>>{{1,2},{3,4},{5,6,7,8}});
-            QTest::newRow(prefix + "bookmark") << individual << int(PdfTools::Bookmark)
-                << (individual ? QList<QList<int>>{{2,3,4}} : QList<QList<int>>{{1},{2},{3,4},{5,6,7,8}});
-        }
+        QTest::addColumn<QStringList>("expectedOutlines");
+        QTest::newRow("individual-last") << true << int(PdfTools::LastPage)
+            << QList<QList<int>>{{4,5}} << QStringList{"- Reference (p. 2)"};
+        QTest::newRow("entire-last") << false << int(PdfTools::LastPage)
+            << QList<QList<int>>{{1,2,3},{4,5},{6,7,8}}
+            << QStringList{"- Field notes (p. 2)\n    - Survey \\[A\\] (p. 3)", "- Reference (p. 2)", ""};
+        QTest::newRow("individual-first") << true << int(PdfTools::FirstPage)
+            << QList<QList<int>>{{3,4}} << QStringList{"- Survey \\[A\\] (p. 1)"};
+        QTest::newRow("entire-first") << false << int(PdfTools::FirstPage)
+            << QList<QList<int>>{{1,2},{3,4},{5,6,7,8}}
+            << QStringList{"- Field notes (p. 2)", "- Survey \\[A\\] (p. 1)", "- Reference (p. 1)"};
+        QTest::newRow("individual-bookmark") << true << int(PdfTools::Bookmark)
+            << QList<QList<int>>{{2,3,4}}
+            << QStringList{"- Field notes (p. 1)\n    - Survey \\[A\\] (p. 2)"};
+        QTest::newRow("entire-bookmark") << false << int(PdfTools::Bookmark)
+            << QList<QList<int>>{{1},{2},{3,4},{5,6,7,8}}
+            << QStringList{"", "- Field notes (p. 1)", "- Survey \\[A\\] (p. 1)", "- Reference (p. 1)"};
     }
 
     void split()
@@ -157,6 +234,7 @@ private slots:
         QFETCH(bool, individual);
         QFETCH(int, method);
         QFETCH(QList<QList<int>>, expected);
+        QFETCH(QStringList, expectedOutlines);
         QTemporaryDir dir;
         const auto source = dir.filePath("source.pdf");
         QVERIFY(QFile::copy(PDF_FIXTURE, source));
@@ -180,13 +258,23 @@ private slots:
             const QStringList files = individual ? QStringList{QFileInfo(path).fileName()}
                 : QDir(path).entryList({"*.pdf"}, QDir::Files, QDir::Name);
             QCOMPARE(files.size(), expected.size());
-            for (int i = 0; i < files.size(); ++i)
-                QCOMPARE(pageIds(individual ? path : QDir(path).filePath(files[i])), expected[i]);
-            if (repeat == 2) {
+            for (int i = 0; i < files.size(); ++i) {
+                const auto filePath = individual ? path : QDir(path).filePath(files[i]);
+                QVERIFY2(checkPdf(filePath), qPrintable(filePath));
+                QCOMPARE(pageIds(filePath), expected[i]);
+                QCOMPARE(outlineMarkdown(filePath), expectedOutlines[i]);
+                if (expectedOutlines[i].isEmpty()) {
+                    const auto catalog = pdfJson(filePath, {"--json-key=qpdf", "--json-object=1 0 R"});
+                    QVERIFY(!catalog["qpdf"].toArray().last().toObject()["obj:1 0 R"]
+                        .toObject()["value"].toObject().contains("/Outlines"));
+                }
+            }
+            if (repeat == 2 && !individual && method == int(PdfTools::LastPage)) {
+                // Pages 6-8 of field-guide.pdf have no bookmarks, exercising manual splitting of unbookmarked PDFs.
                 PdfTools unbookmarked;
-                unbookmarked.load(QUrl::fromLocalFile(individual ? path : QDir(path).filePath(files.last())));
+                unbookmarked.load(QUrl::fromLocalFile(QDir(path).filePath(files.last())));
                 QTRY_VERIFY(!unbookmarked.busy());
-                QVERIFY(unbookmarked.pages() >= 2);
+                QCOMPARE(unbookmarked.pages(), 3);
                 QVERIFY(unbookmarked.markdown(true).isEmpty());
                 QVERIFY(!unbookmarked.plan(PdfTools::Bookmark, "", true)["error"].toString().isEmpty());
                 QCOMPARE(unbookmarked.plan(PdfTools::LastPage, "1", false)["ranges"].toList().size(), 2);
@@ -198,6 +286,129 @@ private slots:
         QVERIFY(!tools.message().isEmpty());
         QVERIFY(replacement.open(QIODevice::ReadOnly));
         QCOMPARE(replacement.readAll(), "changed on disk");
+    }
+
+    void preservesOutlineMetadataAndEdgeCases()
+    {
+        QTemporaryDir dir;
+        const auto base = pdfJson(PDF_FIXTURE, {"--json-key=pages", "--json-key=qpdf", "--json-object=trailer"});
+        const auto pages = base["pages"].toArray();
+        QCOMPARE(pages.size(), 8);
+        const auto qpdfArray = base["qpdf"].toArray();
+        const qint64 maxId = qpdfArray.at(0).toObject()["maxobjectid"].toInteger();
+        const auto rootRef = qpdfArray.at(1).toObject()["trailer"].toObject()["value"].toObject()["/Root"].toString();
+        const auto rootInfo = pdfJson(PDF_FIXTURE, {"--json-key=qpdf", "--json-object=" + rootRef});
+        auto rootDict = rootInfo["qpdf"].toArray().at(1).toObject()["obj:" + rootRef].toObject()["value"].toObject();
+        const auto pageRef = [&](int page1) { return pages.at(page1 - 1).toObject()["object"].toString(); };
+
+        // Construct a bookmark tree with a closed node, custom viewports, special titles,
+        // an empty title, an unlinked group starting before the split range, and an out-of-range parent.
+        const qint64 o = maxId + 1;
+        auto ref = [&](qint64 id) { return QStringLiteral("%1 0 R").arg(id); };
+        rootDict.insert("/Outlines", ref(o));
+        QJsonObject objects{
+            {"obj:" + rootRef, QJsonObject{{"value", rootDict}}},
+            {"obj:" + ref(o), QJsonObject{{"value", QJsonObject{
+                {"/Type", "/Outlines"}, {"/First", ref(o + 1)}, {"/Last", ref(o + 7)}, {"/Count", 3},
+            }}}},
+            // Closed parent (p. 3) with two children (p. 4 in range, p. 7 out of range).
+            {"obj:" + ref(o + 1), QJsonObject{{"value", QJsonObject{
+                {"/Title", QString::fromUtf8("u:u:Café — 日本語 🚀 \"A\"")},
+                {"/Parent", ref(o)}, {"/Next", ref(o + 4)},
+                {"/First", ref(o + 2)}, {"/Last", ref(o + 3)}, {"/Count", -2},
+                {"/Dest", QJsonArray{pageRef(3), "/XYZ", QJsonValue::Null, 400, QJsonValue::Null}},
+            }}}},
+            {"obj:" + ref(o + 2), QJsonObject{{"value", QJsonObject{
+                {"/Title", "u:b:1234"}, {"/Parent", ref(o + 1)}, {"/Next", ref(o + 3)},
+                {"/Dest", QJsonArray{pageRef(4), "/FitR", 10, 20, 290, 380}},
+            }}}},
+            {"obj:" + ref(o + 3), QJsonObject{{"value", QJsonObject{
+                {"/Title", "u:Outside child"}, {"/Parent", ref(o + 1)}, {"/Prev", ref(o + 2)},
+                {"/Dest", QJsonArray{pageRef(7), "/Fit"}},
+            }}}},
+            // Unlinked grouping heading whose earliest child (p. 1) is outside [3, 5].
+            {"obj:" + ref(o + 4), QJsonObject{{"value", QJsonObject{
+                {"/Title", "u:Dropped group"}, {"/Parent", ref(o)}, {"/Prev", ref(o + 1)}, {"/Next", ref(o + 7)},
+                {"/First", ref(o + 5)}, {"/Last", ref(o + 6)}, {"/Count", 2},
+            }}}},
+            {"obj:" + ref(o + 5), QJsonObject{{"value", QJsonObject{
+                {"/Title", "u:Earlier"}, {"/Parent", ref(o + 4)}, {"/Next", ref(o + 6)},
+                {"/Dest", QJsonArray{pageRef(1), "/Fit"}},
+            }}}},
+            {"obj:" + ref(o + 6), QJsonObject{{"value", QJsonObject{
+                {"/Title", "u:"}, {"/Parent", ref(o + 4)}, {"/Prev", ref(o + 5)},
+                {"/Dest", QJsonArray{pageRef(5), "/FitH", 500}},
+            }}}},
+            // Unlinked grouping heading whose earliest child (p. 4) is inside [3, 5].
+            {"obj:" + ref(o + 7), QJsonObject{{"value", QJsonObject{
+                {"/Title", "u:Kept group"}, {"/Parent", ref(o)}, {"/Prev", ref(o + 4)},
+                {"/First", ref(o + 8)}, {"/Last", ref(o + 8)}, {"/Count", 1},
+            }}}},
+            {"obj:" + ref(o + 8), QJsonObject{{"value", QJsonObject{
+                {"/Title", "u:Inside"}, {"/Parent", ref(o + 7)},
+                {"/Dest", QJsonArray{pageRef(4), "/Fit"}},
+            }}}},
+        };
+
+        const auto jsonPath = dir.filePath("source-outlines.json");
+        QFile jsonFile(jsonPath);
+        QVERIFY(jsonFile.open(QIODevice::WriteOnly));
+        jsonFile.write(QJsonDocument(QJsonObject{{"qpdf", QJsonArray{
+            QJsonObject{{"jsonversion", 2}}, objects
+        }}}).toJson(QJsonDocument::Compact));
+        jsonFile.close();
+
+        const auto richSource = dir.filePath("rich.pdf");
+        QProcess build;
+        build.start(QStringLiteral(ZETTICK_QPDF), {PDF_FIXTURE, "--update-from-json=" + jsonPath, richSource});
+        QVERIFY(build.waitForFinished() && build.exitCode() == 0);
+        QVERIFY(checkPdf(richSource));
+
+        PdfTools tools;
+        tools.load(QUrl::fromLocalFile(richSource));
+        QTRY_VERIFY(!tools.busy());
+        const auto out = dir.filePath("exports");
+        // Split [1,2], [3,5], [6,8] and inspect the middle range [3,5] (index 1).
+        tools.exportPdf(QUrl::fromLocalFile(out), PdfTools::FirstPage, "3,6", true, {1});
+        QTRY_VERIFY(!tools.busy());
+        QVERIFY2(tools.message().startsWith("Saved to "), qPrintable(tools.message()));
+        const auto exported = tools.message().mid(9);
+        QVERIFY2(checkPdf(exported), qPrintable(exported));
+        QCOMPARE(pageIds(exported), (QList<int>{3, 4, 5}));
+
+        const auto exportedInfo = pdfJson(exported, {"--json-key=pages", "--json-key=outlines"});
+        const auto outPages = exportedInfo["pages"].toArray();
+        QCOMPARE(outPages.size(), 3);
+        const auto outPageRef = [&](int page1) { return outPages.at(page1 - 1).toObject()["object"].toString(); };
+        const auto outlines = exportedInfo["outlines"].toArray();
+        QCOMPARE(outlines.size(), 3);
+
+        const auto first = outlines.at(0).toObject();
+        QCOMPARE(first["title"].toString(), QString::fromUtf8("u:Café — 日本語 🚀 \"A\""));
+        QCOMPARE(first["open"].toBool(), false);
+        QCOMPARE(first["destpageposfrom1"].toInt(), 1);
+        QCOMPARE(first["dest"].toArray(), (QJsonArray{outPageRef(1), "/XYZ", QJsonValue::Null, 400, QJsonValue::Null}));
+        const auto firstKids = first["kids"].toArray();
+        QCOMPARE(firstKids.size(), 1);
+        const auto fitRChild = firstKids.at(0).toObject();
+        QCOMPARE(fitRChild["title"].toString(), QStringLiteral("b:1234"));
+        QCOMPARE(fitRChild["destpageposfrom1"].toInt(), 2);
+        QCOMPARE(fitRChild["dest"].toArray(), (QJsonArray{outPageRef(2), "/FitR", 10, 20, 290, 380}));
+
+        // "Dropped group" was dropped and its empty-title child on page 5 was promoted to page 3.
+        const auto second = outlines.at(1).toObject();
+        QCOMPARE(second["title"].toString(), QString());
+        QCOMPARE(second["destpageposfrom1"].toInt(), 3);
+        QCOMPARE(second["dest"].toArray(), (QJsonArray{outPageRef(3), "/FitH", 500}));
+
+        // "Kept group" starts on page 4 (inside [3,5]), so it stays as an unlinked parent.
+        const auto third = outlines.at(2).toObject();
+        QCOMPARE(third["title"].toString(), QStringLiteral("Kept group"));
+        QVERIFY(third["dest"].isNull());
+        const auto thirdKids = third["kids"].toArray();
+        QCOMPARE(thirdKids.size(), 1);
+        QCOMPARE(thirdKids.at(0).toObject()["title"].toString(), QStringLiteral("Inside"));
+        QCOMPARE(thirdKids.at(0).toObject()["destpageposfrom1"].toInt(), 2);
     }
 };
 
